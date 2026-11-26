@@ -4,6 +4,8 @@ import { element } from "./dom";
 import {
   renderKnowledge,
   type KnowledgeActions,
+  type KnowledgeAnkiImportResult,
+  type KnowledgeClassification,
   type KnowledgeDissection,
   type KnowledgeDissectOutcome,
   type KnowledgeDissectRequest,
@@ -127,8 +129,22 @@ export function renderKnowledgePage(
       return api.request<KnowledgeImportsResource>(
         `/api/miniapp/knowledge/imports?${query}`, { signal });
     },
-    loadImportDetail: (importId) => api.request<KnowledgeImportDetail>(
-      `/api/miniapp/knowledge/imports/${encodeURIComponent(importId)}`, { signal }),
+    loadImportDetail: (importId, requestSignal) => api.request<KnowledgeImportDetail>(
+      `/api/miniapp/knowledge/imports/${encodeURIComponent(importId)}`, { signal: requestSignal ?? signal }),
+    importAnki: (sourceBase64, filename) => post<KnowledgeAnkiImportResult>("anki_import", { source_base64: sourceBase64, filename }),
+    exportAnki: async () => {
+      try {
+        const result = await api.download("/api/miniapp/knowledge/anki_export", { signal });
+        if (!signal.aborted) feedback?.notifySuccess();
+        return result;
+      } catch (error) {
+        if (!signal.aborted) feedback?.notifyError();
+        throw error;
+      }
+    },
+    classifyAnki: (importId) => post<KnowledgeClassification>("anki_classify", { import_id: importId }),
+    loadAnalysis: (requestId, requestSignal) => api.request<KnowledgeClassification | null>(
+      `/api/miniapp/training/analysis?request_id=${encodeURIComponent(requestId)}`, { signal: requestSignal }),
     decideImport: (importId, decision, selectedCandidateIds) =>
       post<KnowledgeImportDecision>("import_decide", {
         import_id: importId,
@@ -141,14 +157,16 @@ export function renderKnowledgePage(
       i18n, actions, feedback));
   const limits = element("p", { role: "status" });
   root.append(limits);
-  void api.request<{ features: Record<string, { enabled: boolean; remaining: number | null; limit: number | null; unit: "themes" | "estimates"; reset_at: string | null }> }>(
+  void api.request<{ features: Record<string, { enabled: boolean; remaining: number | null; limit: number | null; unit: "themes" | "estimates" | "runs"; reset_at: string | null }> }>(
     "/api/miniapp/training/entitlements", { signal }).then((data) => {
       if (signal.aborted) return;
       limits.textContent = i18n.t("knowledge.capabilities") + ": " + Object.entries(data.features)
         .map(([name, feature]) => {
           const label = name === "dissection" ? i18n.t("knowledge.dissection.title")
-            : name === "best_buzz" ? i18n.t("training.best_buzz") : i18n.t("knowledge.common_estimates");
-          const unit = i18n.t(feature.unit === "themes" ? "knowledge.unit.themes" : "knowledge.unit.estimates");
+            : name === "best_buzz" ? i18n.t("training.best_buzz")
+              : name === "anki_tag_classification" ? i18n.t("knowledge.anki.tagging") : i18n.t("knowledge.common_estimates");
+          const unit = i18n.t(feature.unit === "themes" ? "knowledge.unit.themes"
+            : feature.unit === "runs" ? "knowledge.anki.unit" : "knowledge.unit.estimates");
           const allowance = feature.enabled ? `${feature.remaining ?? "∞"}/${feature.limit ?? "∞"} ${unit}`
             : i18n.t("knowledge.ai_unavailable");
           return `${label}: ${allowance}`;

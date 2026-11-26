@@ -2362,6 +2362,55 @@ p.knowledge-fact-description {
   margin: 0;
 }
 
+/* Bounded Anki staging/export stays separate from optional metered tagging. */
+.knowledge-anki {
+  padding: 0.85rem;
+  margin: 0.75rem 0;
+  overflow-wrap: anywhere;
+}
+
+.knowledge-anki summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.knowledge-anki[open] summary {
+  margin-bottom: 0.85rem;
+}
+
+.knowledge-anki > .stack,
+.knowledge-anki-classification,
+.knowledge-anki label {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.knowledge-anki input[type="file"] {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.knowledge-anki-classification {
+  padding: 0.85rem;
+  border: 1px solid color-mix(in srgb, var(--tg-theme-hint-color) 30%, transparent);
+  border-radius: 0.75rem;
+}
+
+.knowledge-anki-classification h4,
+.knowledge-anki-classification p,
+.knowledge-anki > .stack > p {
+  margin: 0;
+}
+
+.knowledge-anki-suggestions {
+  margin: 0.5rem 0;
+  overflow-wrap: anywhere;
+}
+
+.knowledge-anki-suggestions[hidden] {
+  display: none;
+}
+
 /* Pending imports tab and review dialog. */
 .knowledge-import-list {
   display: grid;

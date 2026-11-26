@@ -77,6 +77,31 @@ describe("ApiClient", () => {
     expect(failure).toMatchObject({ code: "forbidden", message: "forbidden" });
   });
 
+  it("downloads authenticated binary data, refreshing an expired session without parsing it as JSON", async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(session))
+      .mockResolvedValueOnce(jsonResponse({ error: { code: "authentication_required" } }, 401))
+      .mockResolvedValueOnce(jsonResponse({ ...session, csrf_token: "rotated-token" }))
+      .mockResolvedValueOnce(new Response("PK-deck", { headers: { "Content-Type": "application/octet-stream" } }));
+    const client = new ApiClient("signed", fetcher);
+    const controller = new AbortController();
+    const blob = await client.download("/api/miniapp/knowledge/anki_export", { signal: controller.signal });
+    expect(await blob.text()).toBe("PK-deck");
+    for (const call of [fetcher.mock.calls[1], fetcher.mock.calls[3]]) {
+      expect(call?.[1]).toMatchObject({ method: "GET", credentials: "include", redirect: "error", signal: controller.signal });
+    }
+  });
+
+  it.each([
+    [400, { error: { code: "validation_failed", message_key: "error.anki_invalid_package", message: "private archive" } }, "validation_failed"],
+    [200, { html: "not a deck" }, "invalid_response"],
+  ])("does not download JSON/error pages (%s)", async (status, body, code) => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse(session))
+      .mockResolvedValueOnce(jsonResponse(body, status));
+    await expect(new ApiClient("signed", fetcher).download("/api/miniapp/knowledge/anki_export"))
+      .rejects.toMatchObject({ code });
+  });
+
   it("preserves localized failure keys and details for lobby actions", async () => {
     const fetcher = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse(session))

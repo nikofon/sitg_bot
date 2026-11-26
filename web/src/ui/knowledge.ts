@@ -2,6 +2,7 @@ import { element, replaceChildren } from "./dom";
 import { icon } from "./icons";
 import { dissectComposerDialog } from "./knowledge-dissect";
 import { createImportsPanel } from "./knowledge-imports";
+import { ankiMessageKeys, createAnkiControls } from "./knowledge-anki";
 import { PacketLoader } from "./packet-loading";
 import {
   DEFAULT_TAG_COLOUR,
@@ -80,7 +81,7 @@ export interface KnowledgeFactSummary {
   /** The fact description, included in list items by the facts contract. */
   description?: string;
   tag_names: string[];
-  origin: "manual" | "dissection";
+  origin: "manual" | "dissection" | "anki";
   /** Fact author per the facts contract; empty/absent means unknown. */
   author?: string;
   statistics: KnowledgeStatistics;
@@ -109,7 +110,7 @@ export interface KnowledgeFactDetail {
   description: string;
   links: Array<{ url: string; title: string }>;
   tags: KnowledgeTag[];
-  origin: "manual" | "dissection";
+  origin: "manual" | "dissection" | "anki";
   /** Fact author per the facts contract; empty/absent means unknown. */
   author?: string;
   /** Internal packet provenance; never displayed on fact cards. */
@@ -249,7 +250,7 @@ export type KnowledgeThemePreview =
 
 export interface KnowledgeImportCard {
   id: string;
-  type: "dissection" | "collection";
+  type: "dissection" | "collection" | "anki";
   author: string;
   status: "working" | "pending" | "approved" | "rejected" | "failed";
   fact_count: number;
@@ -271,10 +272,26 @@ export interface KnowledgeImportCandidate {
   links: Array<{ url: string; title: string }>;
   images: KnowledgeFactImage[];
   tag_names: string[];
+  suggested_tag_names?: string[];
   selected: boolean;
 }
 
+export interface KnowledgeClassification {
+  request_id: string;
+  status: "queued" | "running" | "succeeded" | "partially_succeeded" | "failed" | "cancelled";
+  error?: string | null;
+}
+
+export interface KnowledgeAnkiImportResult {
+  import_id: string;
+  status: "pending";
+  imported_count: number;
+  skipped_count: number;
+  skipped_details: Array<{ reason: string; count: number }>;
+}
+
 export interface KnowledgeImportDetail extends KnowledgeImportCard {
+  ai_classification?: KnowledgeClassification | null;
   sections: {
     new: KnowledgeImportCandidate[];
     potential_duplicates: KnowledgeImportCandidate[];
@@ -329,7 +346,11 @@ export interface KnowledgeActions {
   ) => Promise<KnowledgeThemePreview>;
   /** Pending imports listing (dissections and incoming collections). */
   loadImports?: (cursor?: string | null) => Promise<KnowledgeImportsResource>;
-  loadImportDetail?: (importId: string) => Promise<KnowledgeImportDetail>;
+  loadImportDetail?: (importId: string, signal?: AbortSignal) => Promise<KnowledgeImportDetail>;
+  importAnki?: (sourceBase64: string, filename: string) => Promise<KnowledgeAnkiImportResult>;
+  exportAnki?: () => Promise<Blob>;
+  classifyAnki?: (importId: string) => Promise<KnowledgeClassification>;
+  loadAnalysis?: (requestId: string, signal: AbortSignal) => Promise<KnowledgeClassification | null>;
   decideImport?: (
     importId: string,
     decision: "approve" | "reject",
@@ -347,6 +368,7 @@ export interface KnowledgeFactInput {
 }
 
 export const knowledgeMessageKeys = [
+  ...ankiMessageKeys,
   "knowledge.sharing.permanent",
   "knowledge.sharing.received",
   "knowledge.sharing.count",
@@ -1538,6 +1560,7 @@ export function renderKnowledge(
       }, i18n.t("knowledge.refresh"))),
     element("div", { className: "settings-actions knowledge-library-actions" },
       shareButton, practiceButton, addButton),
+    createAnkiControls(i18n, actions, () => { imports.refresh(); }),
     total,
     list,
     pagination,
@@ -1730,6 +1753,7 @@ export function renderKnowledge(
       stopJobs();
     }
     if (tab === "imports") imports.refresh();
+    else imports.closeReviews();
   };
   // Apply the very first render through the same path as a click so the
   // active tab is highlighted immediately, not only after re-pressing it.

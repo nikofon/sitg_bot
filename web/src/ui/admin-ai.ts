@@ -4,6 +4,7 @@ import type {
   AiAdminPlayer,
   AiAdminProvider,
   AiAdminSettings,
+  AiAdminSettingsInput,
   AiAdminTier,
 } from "../api/types";
 import type { I18n } from "../i18n";
@@ -25,6 +26,7 @@ export interface AdminAiActions {
   reload(): void;
   confirm(message: string): boolean;
   message(title: string, lines: string[]): void;
+  feedback?: { notifySuccess(): void; notifyError(): void };
 }
 
 interface QuotaField {
@@ -37,7 +39,10 @@ type AiQuotaKey =
   | "free_dissection_quota"
   | "free_best_buzz_quota"
   | "premium_dissection_quota"
-  | "premium_best_buzz_quota";
+  | "premium_best_buzz_quota"
+  | "anki_import_limit"
+  | "free_anki_tagging_quota"
+  | "premium_anki_tagging_quota";
 
 /**
  * The "AI functionality" tab of the admin Management window. All data comes
@@ -51,6 +56,7 @@ export function renderAdminAi(
   const title = i18n.t("admin_management.title");
   const writeError = (error: unknown, onStale: () => void): void => {
     if (signal.aborted) return;
+    actions.feedback?.notifyError();
     if (error instanceof ApiError && error.code === "stale_write") {
       onStale();
       return;
@@ -102,6 +108,11 @@ export function renderAdminAi(
   };
   const dissection = element("input", { type: "checkbox", "aria-label": i18n.t("admin_ai.dissection_enabled") });
   const bestBuzz = element("input", { type: "checkbox", "aria-label": i18n.t("admin_ai.best_buzz_enabled") });
+  const ankiImport = element("input", { type: "checkbox", "aria-label": i18n.t("admin_ai.anki_import_enabled") });
+  const ankiTagging = element("input", { type: "checkbox", "aria-label": i18n.t("admin_ai.anki_tagging_enabled") });
+  const ankiLimit = quotaField("anki_import_limit");
+  const freeAnki = quotaField("free_anki_tagging_quota");
+  const premiumAnki = quotaField("premium_anki_tagging_quota");
   const freeDissection = quotaField("free_dissection_quota");
   const freeBestBuzz = quotaField("free_best_buzz_quota");
   const premiumDissection = quotaField("premium_dissection_quota");
@@ -126,6 +137,11 @@ export function renderAdminAi(
     applyMetadata(data);
     dissection.checked = data.dissection_enabled;
     bestBuzz.checked = data.best_buzz_enabled;
+    ankiImport.checked = data.anki_import_enabled;
+    ankiTagging.checked = data.anki_tagging_enabled;
+    ankiLimit.apply(data.anki_import_limit);
+    freeAnki.apply(data.free.anki_tagging);
+    premiumAnki.apply(data.premium.anki_tagging);
     freeDissection.apply(data.free.dissection);
     freeBestBuzz.apply(data.free.best_buzz);
     premiumDissection.apply(data.premium.dissection);
@@ -173,6 +189,7 @@ export function renderAdminAi(
     }).then((data) => {
       if (signal.aborted) return;
       applyMetadata(data);
+      actions.feedback?.notifySuccess();
       actions.message(title, [i18n.t("admin_ai.reset_done", { count: data.quota_generation })]);
     }).catch((error: unknown) => {
       writeError(error, stalePrompt);
@@ -187,6 +204,12 @@ export function renderAdminAi(
     element("label", { className: "checkbox-label" }, dissection, i18n.t("admin_ai.dissection_enabled")),
     element("label", { className: "checkbox-label" }, bestBuzz, i18n.t("admin_ai.best_buzz_enabled")),
     freeDissection.node, freeBestBuzz.node, premiumDissection.node, premiumBestBuzz.node,
+    element("label", { className: "checkbox-label" }, ankiImport, i18n.t("admin_ai.anki_import_enabled")),
+    ankiLimit.node,
+    element("p", { className: "field-help" }, i18n.t("admin_ai.anki_import_help")),
+    element("label", { className: "checkbox-label" }, ankiTagging, i18n.t("admin_ai.anki_tagging_enabled")),
+    freeAnki.node, premiumAnki.node,
+    element("p", { className: "field-help" }, i18n.t("admin_ai.anki_tagging_help")),
     element("label", {}, i18n.t("admin_ai.reset_period"), period),
     settingsInfo,
     element("p", { className: "field-help" }, i18n.t("admin_ai.quota_help")),
@@ -202,15 +225,19 @@ export function renderAdminAi(
       body: {
         dissection_enabled: dissection.checked,
         best_buzz_enabled: bestBuzz.checked,
-        free: { dissection: freeDissection.read(), best_buzz: freeBestBuzz.read() },
-        premium: { dissection: premiumDissection.read(), best_buzz: premiumBestBuzz.read() },
-        reset_period: period.value,
+        anki_import_enabled: ankiImport.checked,
+        anki_import_limit: ankiLimit.read(),
+        anki_tagging_enabled: ankiTagging.checked,
+        free: { dissection: freeDissection.read(), best_buzz: freeBestBuzz.read(), anki_tagging: freeAnki.read() },
+        premium: { dissection: premiumDissection.read(), best_buzz: premiumBestBuzz.read(), anki_tagging: premiumAnki.read() },
+        reset_period: period.value as AiAdminSettings["reset_period"],
         expected_version: version,
-      },
+      } satisfies AiAdminSettingsInput,
       signal,
     }).then((data) => {
       if (signal.aborted) return;
       applyMetadata(data);
+      actions.feedback?.notifySuccess();
       actions.message(title, [i18n.t("admin_ai.saved")]);
     }).catch((error: unknown) => {
       writeError(error, stalePrompt);
@@ -260,6 +287,7 @@ export function renderAdminAi(
         // A stale response never lands on a row that a new search replaced.
         if (!row.isConnected) return;
         select.value = result.tier;
+        actions.feedback?.notifySuccess();
       }).catch((error: unknown) => {
         writeError(error, stalePrompt);
       }).finally(() => {

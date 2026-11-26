@@ -1037,12 +1037,19 @@ export interface AiAdminSettings {
   version: number;
   dissection_enabled: boolean;
   best_buzz_enabled: boolean;
-  free: { dissection: AiAdminQuota; best_buzz: AiAdminQuota };
-  premium: { dissection: AiAdminQuota; best_buzz: AiAdminQuota };
+  anki_import_enabled: boolean;
+  anki_import_limit: AiAdminQuota;
+  anki_tagging_enabled: boolean;
+  free: { dissection: AiAdminQuota; best_buzz: AiAdminQuota; anki_tagging: AiAdminQuota };
+  premium: { dissection: AiAdminQuota; best_buzz: AiAdminQuota; anki_tagging: AiAdminQuota };
   reset_period: AiAdminResetPeriod;
   reset_at: string | null;
   quota_generation: number;
 }
+
+export type AiAdminSettingsInput = Pick<AiAdminSettings,
+  "dissection_enabled" | "best_buzz_enabled" | "anki_import_enabled" | "anki_import_limit"
+  | "anki_tagging_enabled" | "free" | "premium" | "reset_period"> & { expected_version: number };
 
 export type AiAdminProviderState =
   | "unconfigured"

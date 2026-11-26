@@ -214,7 +214,9 @@ describe("management shell AI functionality section", () => {
       const path = new URL(String(url), "https://app.local").pathname;
       if (path === "/api/miniapp/admin/ai/settings") return response({
         version: 5, dissection_enabled: false, best_buzz_enabled: true,
-        free: { dissection: 0, best_buzz: null }, premium: { dissection: 24, best_buzz: null },
+        anki_import_enabled: true, anki_import_limit: 1000, anki_tagging_enabled: false,
+        free: { dissection: 0, best_buzz: null, anki_tagging: 0 },
+        premium: { dissection: 24, best_buzz: null, anki_tagging: null },
         reset_period: "day", reset_at: "2026-05-04T00:00:00Z", quota_generation: 3,
       });
       if (path === "/api/miniapp/admin/ai/provider") return response({

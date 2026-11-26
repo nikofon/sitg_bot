@@ -3289,6 +3289,7 @@ export class MiniAppShell {
         reload: () => void this.load(route),
         confirm: (message) => window.confirm(message),
         message: (title, lines) => this.showTextDialog(title, lines),
+        feedback: this.platform,
       });
     this.renderFrame(route, content);
   }

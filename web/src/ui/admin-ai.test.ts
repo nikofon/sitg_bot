@@ -13,8 +13,11 @@ const settings = {
   version: 5,
   dissection_enabled: false,
   best_buzz_enabled: true,
-  free: { dissection: 0, best_buzz: null },
-  premium: { dissection: 24, best_buzz: null },
+  anki_import_enabled: true,
+  anki_import_limit: 1000,
+  anki_tagging_enabled: false,
+  free: { dissection: 0, best_buzz: null, anki_tagging: 0 },
+  premium: { dissection: 24, best_buzz: null, anki_tagging: null },
   reset_period: "day",
   reset_at: "2026-05-04T00:00:00Z",
   quota_generation: 3,
@@ -57,7 +60,8 @@ function setup(handlers: Record<string, (call: Call) => Response | Promise<Respo
     throw new Error(`Unexpected ${call.method} ${url}`);
   });
   const api = new ApiClient("signed", fetcher);
-  const actions = { reload: vi.fn(), confirm: vi.fn(() => true), message: vi.fn() };
+  const actions = { reload: vi.fn(), confirm: vi.fn(() => true), message: vi.fn(),
+    feedback: { notifySuccess: vi.fn(), notifyError: vi.fn() } };
   const navigate = vi.fn();
   const root = renderAdminAi(api, new I18n(locale), controller.signal, navigate, actions);
   const view = { controller, calls, fetcher, actions, navigate, root };
@@ -100,6 +104,7 @@ describe("admin AI functionality tab", () => {
     expect([...view.root.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].some((input) => input.checked)).toBe(true);
     const posts = view.calls.filter((call) => call.method === "POST" && call.path !== "/api/miniapp/session");
     expect(posts).toEqual([]);
+    expect(view.actions.feedback.notifySuccess).not.toHaveBeenCalled();
     // GET-only provider observation: exactly one provider read, no check call.
     expect(view.calls.filter((call) => call.path === PROVIDER_PATH)).toHaveLength(1);
   });
@@ -126,13 +131,17 @@ describe("admin AI functionality tab", () => {
     expect(post.body).toEqual({
       dissection_enabled: true,
       best_buzz_enabled: true,
-      free: { dissection: 10, best_buzz: null },
-      premium: { dissection: 24, best_buzz: 7 },
+      anki_import_enabled: true,
+      anki_import_limit: 1000,
+      anki_tagging_enabled: false,
+      free: { dissection: 10, best_buzz: null, anki_tagging: 0 },
+      premium: { dissection: 24, best_buzz: 7, anki_tagging: null },
       reset_period: "week",
       expected_version: 5,
     });
     expect(view.root.textContent).toContain("Quota generation: 3");
     expect(view.actions.message).toHaveBeenCalledWith("Management", ["AI settings saved."]);
+    expect(view.actions.feedback.notifySuccess).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -140,6 +149,8 @@ describe("admin AI functionality tab", () => {
     ["Best buzz · Free", "free", "best_buzz"],
     ["Dissection · Premium", "premium", "dissection"],
     ["Best buzz · Premium", "premium", "best_buzz"],
+    ["Anki tagging · Free (runs)", "free", "anki_tagging"],
+    ["Anki tagging · Premium (runs)", "premium", "anki_tagging"],
   ] as const)("requires a bounded value for %s while allowing zero and Unlimited", async (label, tier, feature) => {
     const view = setup({
       [`GET ${SETTINGS_PATH}`]: () => reply(settings),
@@ -187,6 +198,40 @@ describe("admin AI functionality tab", () => {
     expect(view.calls.filter((call) => call.path === SETTINGS_PATH && call.method === "POST")).toHaveLength(2);
   });
 
+  it("saves plain-import and optional tagging policy independently, with integer zero or Unlimited", async () => {
+    const view = setup({
+      [`GET ${SETTINGS_PATH}`]: () => reply(settings),
+      [`GET ${PROVIDER_PATH}`]: () => reply(provider),
+      [`POST ${SETTINGS_PATH}`]: (call) => reply({ ...settings, ...call.body as object, version: 6 }),
+    });
+    await vi.waitFor(() => expect(view.root.textContent).toContain("Quota generation: 3"));
+    const field = view.quota("Anki import · newly approved facts");
+    const form = view.root.querySelector<HTMLFormElement>("form")!;
+    for (const value of ["", "-1", "1.5", "2147483648"]) {
+      field.number.value = value;
+      expect(form.checkValidity()).toBe(false);
+      view.save();
+    }
+    expect(view.calls.filter((call) => call.path === SETTINGS_PATH && call.method === "POST")).toHaveLength(0);
+    field.number.value = "0";
+    view.root.querySelector<HTMLInputElement>('[aria-label="Plain Anki import enabled (all tiers)"]')!.checked = false;
+    view.root.querySelector<HTMLInputElement>('[aria-label="Optional Anki AI tagging enabled"]')!.checked = true;
+    view.save();
+    await vi.waitFor(() => expect(view.button("Save").disabled).toBe(false));
+    expect(view.calls.find((call) => call.path === SETTINGS_PATH && call.method === "POST")!.body)
+      .toMatchObject({ anki_import_enabled: false, anki_import_limit: 0, anki_tagging_enabled: true });
+    field.unlimited.checked = true;
+    field.unlimited.dispatchEvent(new Event("change"));
+    field.number.value = "";
+    expect(form.checkValidity()).toBe(true);
+    view.save();
+    await vi.waitFor(() => expect(view.button("Save").disabled).toBe(false));
+    expect(view.calls.filter((call) => call.path === SETTINGS_PATH && call.method === "POST").at(-1)!.body)
+      .toMatchObject({ anki_import_limit: null, expected_version: 6 });
+    expect(view.root.textContent).toContain("Reset all AI quotas does NOT reset this separate plain-import counter");
+    expect(view.root.textContent).toContain("NO AI denies tagging, not ordinary imports");
+  });
+
   it("shows a reload prompt on a stale save instead of overwriting the form", async () => {
     const view = setup({
       [`GET ${SETTINGS_PATH}`]: () => reply(settings),
@@ -195,11 +240,17 @@ describe("admin AI functionality tab", () => {
     });
     await vi.waitFor(() => expect(view.root.textContent).toContain("Quota generation: 3"));
     view.quota("Dissection · Premium").number.value = "30";
+    view.quota("Anki import · newly approved facts").number.value = "456";
+    view.quota("Anki tagging · Free (runs)").number.value = "9";
     view.save();
     await vi.waitFor(() => expect(document.querySelector("dialog")?.textContent).toContain("Settings changed"));
     expect(document.querySelector("dialog")!.textContent).toContain("unsaved edits will be lost");
+    expect(view.actions.feedback.notifySuccess).not.toHaveBeenCalled();
+    expect(view.actions.feedback.notifyError).toHaveBeenCalledOnce();
     // The unsaved draft is preserved, not blindly overwritten by the stale server data.
     expect(view.quota("Dissection · Premium").number.value).toBe("30");
+    expect(view.quota("Anki import · newly approved facts").number.value).toBe("456");
+    expect(view.quota("Anki tagging · Free (runs)").number.value).toBe("9");
     document.querySelector<HTMLButtonElement>("dialog .primary-button")!.click();
     expect(view.actions.reload).toHaveBeenCalledOnce();
   });
@@ -235,7 +286,8 @@ describe("admin AI functionality tab", () => {
     dissection.checked = true;
     bestBuzz.checked = false;
     period.value = "week";
-    for (const label of ["Dissection · Free", "Best buzz · Free", "Dissection · Premium", "Best buzz · Premium"]) {
+    for (const label of ["Dissection · Free", "Best buzz · Free", "Dissection · Premium", "Best buzz · Premium",
+      "Anki tagging · Free (runs)", "Anki tagging · Premium (runs)", "Anki import · newly approved facts"]) {
       const field = view.quota(label);
       field.unlimited.checked = false;
       field.unlimited.dispatchEvent(new Event("change"));
@@ -263,8 +315,9 @@ describe("admin AI functionality tab", () => {
     view.save();
     await vi.waitFor(() => expect(view.calls.filter((call) => call.path === SETTINGS_PATH && call.method === "POST").at(-1)?.body).toEqual({
       dissection_enabled: true, best_buzz_enabled: false,
-      free: { dissection: 12, best_buzz: 11 },
-      premium: { dissection: 11, best_buzz: null },
+      anki_import_enabled: true, anki_import_limit: 11, anki_tagging_enabled: false,
+      free: { dissection: 12, best_buzz: 11, anki_tagging: 11 },
+      premium: { dissection: 11, best_buzz: null, anki_tagging: 11 },
       reset_period: "week", expected_version: 6,
     }));
   });

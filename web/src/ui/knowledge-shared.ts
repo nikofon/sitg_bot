@@ -44,6 +44,7 @@ export function openDialog(dialog: HTMLDialogElement): void {
 }
 
 export function closeDialog(dialog: HTMLDialogElement): void {
+  dialog.dispatchEvent(new Event("knowledge:close"));
   if (typeof dialog.close === "function") dialog.close();
   dialog.remove();
 }

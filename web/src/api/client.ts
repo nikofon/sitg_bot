@@ -74,6 +74,12 @@ export class ApiClient {
     return this.send<T>(path, { ...options, method, idempotencyKey }, true);
   }
 
+  /** Authenticated binary GET; never navigate to an unchecked server filename/URL. */
+  async download(path: string, options: { signal?: AbortSignal } = {}): Promise<Blob> {
+    await this.ensureSession();
+    return this.send<Blob>(path, { ...options, method: "GET" }, true, true);
+  }
+
   private async createSession(): Promise<SessionPayload> {
     const response = await this.fetcher(SESSION_PATH, {
       method: "POST",
@@ -137,6 +143,7 @@ export class ApiClient {
     path: string,
     options: RequestOptions & { method: "GET" | "POST"; idempotencyKey?: string },
     canRetry: boolean,
+    binary = false,
   ): Promise<T> {
     const headers: Record<string, string> = { "X-Correlation-ID": createRequestId() };
     if (options.method === "POST") {
@@ -150,6 +157,7 @@ export class ApiClient {
       headers,
       body: options.method === "POST" ? JSON.stringify(options.body ?? {}) : undefined,
       signal: options.signal,
+      ...(binary ? { redirect: "error" as const } : {}),
     }).catch((error: unknown) => {
       if (error instanceof DOMException && error.name === "AbortError") {
         throw error;
@@ -163,7 +171,13 @@ export class ApiClient {
         this.session = undefined;
         await this.authenticate();
       }
-      return this.send<T>(path, options, false);
+      return this.send<T>(path, options, false, binary);
+    }
+    if (binary && response.ok) {
+      if (response.headers.get("Content-Type")?.split(";")[0] !== "application/octet-stream") {
+        throw new ApiError("invalid_response", response.status, false);
+      }
+      return await response.blob() as T;
     }
     return parseResponse<T>(response);
   }

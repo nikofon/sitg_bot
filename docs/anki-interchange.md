@@ -1,11 +1,12 @@
-# Anki interchange (backend contract)
+# Anki interchange
 
 [Knowledge integration](training-knowledge-integration.md) · [Training AI](training-ai.md) ·
 [Mini App](mini-app.md) · [Database operations](database-operations.md)
 
 SITGBot imports/exports deck packages (`.apkg`), without an Anki server, plugin or
-application-provider change. The backend is implemented; Mini App controls/localization
-and combined acceptance are a subsequent UI/integration batch.
+application-provider change. The existing Mini App Knowledge window includes localized
+Anki staging/export controls and optional AI tagging in Pending imports. Combined final
+integration/acceptance remains separate; these controls are not a deployment claim.
 
 ## Formats and limits
 
@@ -61,6 +62,35 @@ content; decisions retry identically and conflicting terminal decisions fail. Ap
 rechecks the import switch/quota under the account lock. Added facts have origin `anki`;
 plain note tags can create owner tags, except intentionally deleted default tags are not
 reseeded. No source packet rights are granted.
+
+## Mini App workflow
+
+In **Knowledge → Library → Anki import / export**, select a `.apkg` file and explicitly
+stage it. The picker shows its size and enforces the 4 MiB limit before reading; the server
+also enforces note/archive bounds. The result distinguishes skipped notes from skipped
+media/audio/links/tags. Review the staged **Anki import** in **Pending imports** using the
+existing new/potential duplicate/duplicate sections and selected approval/rejection controls.
+No upload starts AI or approves facts. Ordinary approval is independent of AI availability,
+including disabled/unconfigured AI and NO AI accounts.
+
+The review offers a separate **Suggest tags with AI (optional)** action, describes the
+one-run quota and current palette, and shows suggestions separately from original note tags.
+Active and terminal status is durable: reopening observes it without starting another run.
+Active work polls the existing training analysis reconciler, then refreshes only suggestions
+and status, preserving candidate selection and expanded rows. Cancel uses the existing
+cancellation/refund endpoint. Closing, changing tabs or navigating stops observation, not the
+durable job. Stable localized errors never include model error text or imported markup.
+
+Download uses an authenticated binary GET (session refresh included), a fixed `.apkg`
+filename and a temporary object URL, revoked after browser handoff or navigation. It does
+not navigate to an untrusted response URL/filename. Selected files and library filters stay
+in place while switching Knowledge tabs; pending file reads are aborted on navigation.
+
+The existing **Management → AI functionality** tab saves all import/tagging fields with
+`expected_version`. Explicit Unlimited stays distinct from integer zero. Save/reset update
+metadata without overwriting unsaved drafts; stale writes retain the reload prompt. Plain
+import units are newly approved facts per selected UTC window, AI tagging units are runs,
+and the UI explicitly warns that AI reset does not reset the plain-import counter.
 
 ## HTTP/API
 
@@ -128,8 +158,13 @@ requests (cancel/refund them first, with workers stopped); it removes staged Ank
 and classification records, but preserves saved facts/images and usage ledgers. Downgrading
 past 0032 crosses its existing concurrent-index autocommit boundary and is not all-or-nothing.
 
-Automated evidence is codec/schema tests, independently constructed legacy fixtures,
-fake-provider transport tests and disposable-PostgreSQL behavior/migration tests.
+Automated backend evidence is codec/schema tests, independently constructed legacy fixtures,
+fake-provider transport tests and disposable-PostgreSQL behavior/migration tests. Frontend
+Vitest/jsdom tests cover authenticated payloads/binary handling, bounded staging/loss reports,
+plain-vs-opt-in AI flow, selected review/suggestions, durable statuses, cancellation, polling
+cleanup, download URL lifetime and complete admin saves/draft preservation. Run the existing
+`npm run typecheck`, `npm test`, and `npm run build` commands from `web/`; mock-backed UI
+tests are not actual external-client, paid-provider or deployed-browser acceptance.
 There has been **no real Anki desktop/mobile import**, modern-package support,
 paid-provider quality/strict-schema acceptance, browser UI acceptance, live Telegram run
 or deployment. Source-schema conformance is not a guarantee of acceptance by every Anki

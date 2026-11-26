@@ -1,4 +1,6 @@
 import { element, replaceChildren } from "./dom";
+import { ankiError } from "./knowledge-anki";
+import { createAnkiClassification } from "./knowledge-anki-classification";
 import type {
   KnowledgeActions,
   KnowledgeI18n,
@@ -39,6 +41,7 @@ const statusKeys: Record<KnowledgeImportCard["status"], "knowledge.imports.statu
 export interface ImportsPanel {
   root: HTMLElement;
   refresh: () => void;
+  closeReviews: () => void;
 }
 
 /**
@@ -65,6 +68,8 @@ export function createImportsPanel(
   const loadMore = element("button", {
     type: "button", className: "secondary-button knowledge-imports-more", hidden: true,
   }, i18n.t("knowledge.load_more"));
+  const reviews = new Set<HTMLDialogElement>();
+  const closeReviews = (): void => { for (const dialog of reviews) closeDialog(dialog); };
   let revision = 0;
   let nextCursor: string | null = null;
 
@@ -127,16 +132,14 @@ export function createImportsPanel(
       element("span", { className: `knowledge-import-status`, "data-import-status": item.status },
         i18n.t(statusKeys[item.status])),
       element("h3", { className: "knowledge-import-type" },
-        i18n.t(item.type === "dissection"
-          ? "knowledge.imports.type.dissection"
-          : "knowledge.imports.type.collection")),
+        i18n.t(`knowledge.imports.type.${item.type}`)),
       element("p", { className: "knowledge-fact-meta" },
         i18n.t("knowledge.imports.author", { author: item.author })),
       element("p", { className: "knowledge-fact-meta" },
         i18n.t("knowledge.imports.fact_count", { count: item.fact_count })),
       // Own authorized dissections carry their source packet; collection
       // imports never expose the sender's private packet provenance.
-      item.packet_name !== null
+      item.type === "dissection" && item.packet_name !== null
         ? element("p", { className: "knowledge-fact-meta" },
           i18n.t("knowledge.imports.source_packet", { name: item.packet_name }))
         : null,
@@ -156,10 +159,21 @@ export function createImportsPanel(
     list,
     loadMore,
   );
-  return { root, refresh };
+  return { root, refresh, closeReviews };
 
   function openImportReviewDialog(card: KnowledgeImportCard): void {
     const { dialog, body } = dialogFrame(i18n.t("knowledge.imports.review_title"), i18n);
+    const controller = new AbortController();
+    reviews.add(dialog);
+    const onNavigation = (): void => closeDialog(dialog);
+    const cleanup = (): void => {
+      controller.abort();
+      reviews.delete(dialog);
+      actions.signal?.removeEventListener("abort", onNavigation);
+    };
+    dialog.addEventListener("close", cleanup, { once: true });
+    dialog.addEventListener("knowledge:close", cleanup, { once: true });
+    actions.signal?.addEventListener("abort", onNavigation, { once: true });
     const error = element("p", { className: "error-text", role: "alert" });
     const status = element("p", { className: "knowledge-fact-meta", role: "status" },
       i18n.t("knowledge.loading"));
@@ -176,18 +190,32 @@ export function createImportsPanel(
       void actions.decideImport(card.id, decision,
         decision === "approve" ? [...selectedIds] : undefined)
         .then(async () => {
+          if (controller.signal.aborted) return;
           closeDialog(dialog);
           await libraryChanged();
           refresh();
         })
-        .catch(() => {
+        .catch((failure: unknown) => {
           // Conflicting or stale decisions keep the review open and honest.
-          error.textContent = i18n.t("knowledge.error");
+          if (controller.signal.aborted) return;
+          error.textContent = ankiError(failure, i18n);
           for (const button of decideButtons) button.disabled = false;
         });
     };
 
-    void actions.loadImportDetail?.(card.id)
+    const suggestionNodes = new Map<string, HTMLElement>();
+    const updateSuggestions = (loaded: KnowledgeImportDetail): void => {
+      for (const candidates of Object.values(loaded.sections)) {
+        for (const candidate of candidates) {
+          const node = suggestionNodes.get(candidate.id);
+          if (!node) continue;
+          node.hidden = !candidate.suggested_tag_names?.length;
+          replaceChildren(node, i18n.t("knowledge.anki.suggestions"), " ",
+            ...(candidate.suggested_tag_names ?? []).map((name) => tagChip({ name })));
+        }
+      }
+    };
+    void actions.loadImportDetail?.(card.id, controller.signal)
       .then((loaded) => {
         if (!document.contains(dialog)) return;
         renderReview(loaded);
@@ -200,6 +228,8 @@ export function createImportsPanel(
 
     const renderReview = (loaded: KnowledgeImportDetail): void => {
       const readOnly = loaded.status !== "pending";
+      const classification = loaded.type === "anki" ? createAnkiClassification(
+        loaded, i18n, actions, controller.signal, updateSuggestions) : null;
       const sections = element("div", { className: "knowledge-import-sections" },
         importSection("new", loaded.sections.new, readOnly),
         importSection("potential_duplicates", loaded.sections.potential_duplicates, readOnly),
@@ -224,26 +254,26 @@ export function createImportsPanel(
         return element("div", { className: "settings-actions" }, add, reject);
       };
       replaceChildren(body,
-        element("h3", {}, i18n.t(loaded.type === "dissection"
-          ? "knowledge.imports.type.dissection"
-          : "knowledge.imports.type.collection")),
+        element("h3", {}, i18n.t(`knowledge.imports.type.${loaded.type}`)),
         element("p", { className: "knowledge-fact-meta" },
           i18n.t("knowledge.imports.author", { author: loaded.author })),
         element("span", { className: "knowledge-import-status", "data-import-status": loaded.status },
           i18n.t(statusKeys[loaded.status])),
         element("p", { className: "knowledge-fact-meta" },
           i18n.t("knowledge.imports.fact_count", { count: loaded.fact_count })),
-        loaded.packet_name !== null
+        loaded.type === "dissection" && loaded.packet_name !== null
           ? element("p", { className: "knowledge-fact-meta" },
             i18n.t("knowledge.imports.source_packet", { name: loaded.packet_name }))
           : null,
         element("p", { className: "knowledge-fact-meta" },
           i18n.t("knowledge.imports.created",
             { date: formatDateTime(loaded.created_at, i18n.locale) })),
+        classification,
         actionBar(),
         sections,
         actionBar(),
         error);
+      updateSuggestions(loaded);
     };
 
     const importSection = (
@@ -343,9 +373,11 @@ export function createImportsPanel(
         checkboxes.push(checkbox);
         head.prepend(element("label", { className: "checkbox-label" }, checkbox));
       }
+      const suggested = element("p", { className: "knowledge-fact-tags knowledge-anki-suggestions", hidden: true });
+      suggestionNodes.set(candidate.id, suggested);
       return element("li", {
         className: "knowledge-candidate-row", "data-candidate-id": candidate.id,
-      }, head, detailBody);
+      }, head, suggested, detailBody);
     };
   }
 }

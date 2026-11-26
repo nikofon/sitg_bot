@@ -186,7 +186,7 @@ describe("pending imports tab", () => {
     root.querySelector<HTMLButtonElement>(
       '[data-import-id="old-pending"] .knowledge-import-review')!.click();
     await flush();
-    expect(actionList.loadImportDetail).toHaveBeenCalledWith("old-pending");
+    expect(actionList.loadImportDetail).toHaveBeenCalledWith("old-pending", expect.any(AbortSignal));
     expect(document.querySelector("[data-import-approve]")).not.toBeNull();
   });
 
@@ -309,7 +309,7 @@ describe("import review dialog", () => {
     button("Review").click();
     await flush();
     const dialog = document.querySelector<HTMLDialogElement>(".knowledge-dialog")!;
-    expect(actionList.loadImportDetail).toHaveBeenCalledWith("import-1");
+    expect(actionList.loadImportDetail).toHaveBeenCalledWith("import-1", expect.any(AbortSignal));
     for (const key of ["new", "potential_duplicates", "duplicates"] as const) {
       expect(dialog.querySelector(`[data-import-section="${key}"]`)).not.toBeNull();
     }

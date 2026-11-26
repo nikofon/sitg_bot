@@ -308,9 +308,15 @@ statistics, separate this-run performance, pagination and disclosure rules.
 The `/training` solo lobby and `/knowledge` fact library are implemented; see
 [training execution](training.md#execution-and-presentation) and
 [Knowledge adapters](training-knowledge-integration.md#adapters) for their screens and controls.
-The [Anki interchange backend contract](anki-interchange.md#httpapi) adds authenticated
-import/classification mutations and binary export; its Mini App controls/localization are
-pending the separate UI batch.
+[Anki interchange](anki-interchange.md#mini-app-workflow) is available inside Knowledge:
+bounded `.apkg` file staging with skipped-content reports, authenticated binary library
+export, Anki pending-review cards, and separate opt-in palette-only AI tagging with durable
+status/cancellation. Plain selected approval never requires AI. The existing administrator AI
+tab includes plain-import fact limits and free/premium tagging-run limits, with explicit
+zero/Unlimited and the warning that AI reset does not reset the separate plain counter.
+RU/EN copy describes legacy export compatibility and meaningful format/media losses.
+These UI controls and mock-backed tests do not establish actual Anki-client or deployed
+browser acceptance.
 Other shared routes may return placeholders. Native SI gameplay stays in Telegram.
 
 ## HTTP route families
