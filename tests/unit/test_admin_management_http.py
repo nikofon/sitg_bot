@@ -23,8 +23,10 @@ from sitg_bot.miniapp_http import MiniAppHttpServer
 
 AI_SETTINGS = {
     "expected_version": 1, "dissection_enabled": True, "best_buzz_enabled": False,
-    "free": {"dissection": 0, "best_buzz": 24},
-    "premium": {"dissection": None, "best_buzz": 100}, "reset_period": "week",
+    "anki_tagging_enabled": True, "anki_import_enabled": True, "anki_import_limit": 500,
+    "free": {"dissection": 0, "best_buzz": 24, "anki_tagging": 10},
+    "premium": {"dissection": None, "best_buzz": 100, "anki_tagging": 50},
+    "reset_period": "week",
 }
 
 

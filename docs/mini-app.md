@@ -308,6 +308,9 @@ statistics, separate this-run performance, pagination and disclosure rules.
 The `/training` solo lobby and `/knowledge` fact library are implemented; see
 [training execution](training.md#execution-and-presentation) and
 [Knowledge adapters](training-knowledge-integration.md#adapters) for their screens and controls.
+The [Anki interchange backend contract](anki-interchange.md#httpapi) adds authenticated
+import/classification mutations and binary export; its Mini App controls/localization are
+pending the separate UI batch.
 Other shared routes may return placeholders. Native SI gameplay stays in Telegram.
 
 ## HTTP route families

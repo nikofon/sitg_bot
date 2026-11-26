@@ -461,6 +461,7 @@ class KnowledgeService:
         tag_names: Iterable[str] = (),
         image_ids: Iterable[UUID] = (),
         author: str = "",
+        provenance: FactProvenance | None = None,
     ) -> FactView:
         content = FactContent(
             title=title, description=description, links=tuple(links), image_ids=tuple(image_ids),
@@ -473,6 +474,7 @@ class KnowledgeService:
             content=content,
             created_at=now,
             updated_at=now,
+            provenance=provenance or FactProvenance(origin="manual"),
             tag_ids=await self._resolve_tag_ids(owner_id, tag_names),
         )
         await self.store.add_fact(fact)

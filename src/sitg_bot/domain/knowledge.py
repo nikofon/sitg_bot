@@ -33,7 +33,7 @@ LINK_SCHEMES = ("http://", "https://")
 MENTIONS_POLICY_VERSION = "gq-phrase-dedup-v1"
 BINGO_SCORING_VERSION = "bingo-pending-calibration-v0"
 
-TagOrigin = Literal["manual", "dissection"]
+TagOrigin = Literal["manual", "dissection", "anki"]
 EstimateStatus = Literal["available", "pending", "unavailable", "denied", "failed"]
 BingoStatus = Literal[
     "scored",
@@ -172,7 +172,7 @@ class FactProvenance:
     request_id: UUID | None = None
 
     def __post_init__(self) -> None:
-        if self.origin == "manual":
+        if self.origin in ("manual", "anki"):
             return
         missing = [
             name

@@ -15,7 +15,8 @@ boundary), [services/analysis_jobs.py](../src/sitg_bot/services/analysis_jobs.py
 
 `AnalysisProvider` exposes structured `extract_facts` (dissection),
 `decide_cached_facts`, `transform_cached_facts`, `best_buzz_boundaries` and
-`estimate_common_knowledge` operations. Extraction/transformation assign only explicitly
+`estimate_common_knowledge` and palette-only `classify_facts` operations.
+[Anki interchange](anki-interchange.md) owns the optional import-tagging contract. Extraction/transformation assign only explicitly
 requested tag names; authorship is resolved from pinned source records, never model output.
 `ProviderSettings` bounds provider, model, timeout, chunk size, output fact
 count, concurrency and prompt/schema/tokenizer versions; credentials stay
@@ -119,8 +120,8 @@ model; enabled persisted policies do not override missing runtime configuration.
 
 `EntitlementService` keeps categories separate from tournament roles and
 subscriptions. Each category references an immutable, versioned
-`training_feature_policies` payload for the three features (`dissection`,
-`common_knowledge`, `best_buzz`) with `enabled`, `limit` (null = unlimited),
+`training_feature_policies` payload for the four features (`dissection`,
+`common_knowledge`, `best_buzz`, `anki_tag_classification`) with `enabled`, `limit` (null = unlimited),
 `reset_period` (`none`/`hourly`/`daily`/`weekly`/`monthly`), `cache_hit_charging` and
 queued/in-flight request caps. `authorize` reserves quota atomically under a
 period row lock and is idempotent per request ID; `settle` records provider
@@ -140,9 +141,12 @@ The existing `/admin/management?section=ai` route resolves to the administrator-
 `{kind:"admin_management",state:"ready",section:"ai",items:[]}` resource. The frontend
 then loads settings/provider separately; navigation performs no provider check.
 
-- GET `settings` returns `{version,dissection_enabled,best_buzz_enabled,free,premium,
-  reset_period,reset_at,quota_generation}`. Both quota objects contain `dissection` and
-  `best_buzz`: integer 0–2147483647, or explicit JSON null for Unlimited. Zero blocks
+- GET `settings` returns `{version,dissection_enabled,best_buzz_enabled,anki_tagging_enabled,
+  anki_import_enabled,anki_import_limit,free,premium,reset_period,reset_at,quota_generation}`.
+  Both quota objects contain `dissection`, `best_buzz` and `anki_tagging`:
+  integer 0–2147483647, or explicit JSON null for Unlimited. The separate non-AI
+  `anki_import_limit` uses the same numeric range; its counter measures newly approved
+  Anki facts, not AI runs. See [Anki limits](anki-interchange.md#optional-ai-and-administration). Zero blocks
   charged work; compatible free cache hits retain existing charging behavior.
 - POST `settings` accepts all editable fields plus `expected_version`, without
   response-only fields. `reset_period` is `hour`, `day`, or `week`. Windows are UTC,
@@ -160,16 +164,17 @@ then loads settings/provider separately; navigation performs no provider check.
   free. Manual AI tiers have no billing/subscription/tournament-role meaning. NO AI denies
   every new AI authorization, including cache hits and prepared Best-buzz cache consumption.
 - POST `reset` requires `{confirm:true,expected_version}` and returns settings. Confirm
-  that it grants fresh usage for **all three AI features**, all players/manual tiers/custom
+  that it grants fresh usage for **all four AI features**, all players/manual tiers/custom
   categories. It changes one quota generation, never scans players or game history, deletes
   data, changes tiers, or lifts NO AI. Already accepted reservations settle/refund exactly
   once against their original generation; they do not consume the newly granted budget.
+  This reset does not reset the separate non-AI Anki fact-import counter.
 
-Explicit saves append immutable policy versions for the managed free/premium theme budgets.
+Explicit saves append immutable policy versions for managed free/premium theme and Anki-tagging budgets.
 Existing category assignments and Common knowledge policies/caps/cache charging are retained.
 Every player without a manual premium/NO AI assignment uses the configured free theme
 allowances, including players in custom categories. Managed allowances override only the
-theme features' enabled flags, limits and reset periods; category cache charging, request
+theme/tagging features' enabled flags, limits and reset periods; category cache charging, request
 caps and unrelated features remain unchanged. Manual assignment does not change the stored
 category. Tier changes share the same player/feature/window counters,
 not a separate tier budget. Changing window selects that UTC bucket; switching back sees its

@@ -192,8 +192,10 @@ async def test_admin_policies_govern_real_requests_and_cache_without_cancelling_
     admin = AIAdministrationService(database)
     settings = {
         "dissection_enabled": True, "best_buzz_enabled": True,
-        "free": {"dissection": 1, "best_buzz": 1},
-        "premium": {"dissection": None, "best_buzz": None}, "reset_period": "day",
+        "anki_tagging_enabled": True, "anki_import_enabled": True, "anki_import_limit": 1000,
+        "free": {"dissection": 1, "best_buzz": 1, "anki_tagging": 1},
+        "premium": {"dissection": None, "best_buzz": None, "anki_tagging": None},
+        "reset_period": "day",
     }
     await admin.update(actor, expected_version=1, **settings)
     await admin.tier(actor, player_id=owner, tier="free")

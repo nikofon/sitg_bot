@@ -102,6 +102,9 @@ class ActionCode(StrEnum):
     KNOWLEDGE_IMPORTS = "knowledge.imports.view.v1"
     KNOWLEDGE_IMPORT_DETAIL = "knowledge.import.view.v1"
     KNOWLEDGE_IMPORT_DECIDE = "knowledge.import.decide.v1"
+    KNOWLEDGE_ANKI_IMPORT = "knowledge.anki.import.v1"
+    KNOWLEDGE_ANKI_EXPORT = "knowledge.anki.export.v1"
+    KNOWLEDGE_ANKI_CLASSIFY = "knowledge.anki.classify.v1"
     KNOWLEDGE_DISSECTIONS = "knowledge.dissection.status.v1"
     KNOWLEDGE_DISSECT = "knowledge.dissection.request.v1"
     ANALYSIS_STATUS = "training.analysis.status.v1"
@@ -328,6 +331,21 @@ class KnowledgeImportDecideOperation(ContractModel):
     import_id: UUID
     decision: Literal["approve", "reject"]
     selected_candidate_ids: list[str] | None = Field(default=None, max_length=10000)
+
+
+class KnowledgeAnkiImportOperation(ContractModel):
+    action: Literal[ActionCode.KNOWLEDGE_ANKI_IMPORT]
+    source_base64: str = Field(min_length=1, max_length=5_592_408, repr=False)
+    filename: str | None = Field(default=None, max_length=200)
+
+
+class KnowledgeAnkiExportOperation(ContractModel):
+    action: Literal[ActionCode.KNOWLEDGE_ANKI_EXPORT]
+
+
+class KnowledgeAnkiClassifyOperation(ContractModel):
+    action: Literal[ActionCode.KNOWLEDGE_ANKI_CLASSIFY]
+    import_id: UUID
 
 
 class KnowledgeDissectionsOperation(ContractModel):
@@ -1279,6 +1297,7 @@ AIQuota = Annotated[int, Field(strict=True, ge=0, le=2147483647)] | None
 class AITierQuotas(ContractModel):
     dissection: AIQuota
     best_buzz: AIQuota
+    anki_tagging: AIQuota
 
 
 class AdminAIReadOperation(ContractModel):
@@ -1290,6 +1309,9 @@ class AdminAIUpdateOperation(ContractModel):
     expected_version: int = Field(strict=True, ge=1)
     dissection_enabled: bool = Field(strict=True)
     best_buzz_enabled: bool = Field(strict=True)
+    anki_tagging_enabled: bool = Field(strict=True)
+    anki_import_enabled: bool = Field(strict=True)
+    anki_import_limit: AIQuota
     free: AITierQuotas
     premium: AITierQuotas
     reset_period: Literal["hour", "day", "week"]
@@ -1430,6 +1452,9 @@ GatewayOperation = Annotated[
     | KnowledgeImportsOperation
     | KnowledgeImportDetailOperation
     | KnowledgeImportDecideOperation
+    | KnowledgeAnkiImportOperation
+    | KnowledgeAnkiExportOperation
+    | KnowledgeAnkiClassifyOperation
     | PacketAnalysisOperation
     | AnalysisStatusOperation
     | TrainingEntitlementsOperation

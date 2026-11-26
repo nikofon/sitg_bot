@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sitg_bot.domain.game_settings import announcement_tokens
 from sitg_bot.services.analysis_cache import public_base, run_cached_dissection
 from sitg_bot.services.entitlements import (
+    FEATURE_ANKI_CLASSIFICATION,
     FEATURE_BEST_BUZZ,
     FEATURE_COMMON_KNOWLEDGE,
     FEATURE_DISSECTION,
@@ -38,6 +39,7 @@ from sitg_bot.services.entitlements import (
 )
 from sitg_bot.services.reliable_delivery import DurableJobQueue
 from sitg_bot.services.training_ai import (
+    ANALYSIS_ANKI_CLASSIFICATION,
     ANALYSIS_BEST_BUZZ,
     ANALYSIS_COMMON_KNOWLEDGE,
     ANALYSIS_DISSECTION,
@@ -45,6 +47,8 @@ from sitg_bot.services.training_ai import (
     AnalysisValidationError,
     BuzzBoundary,
     BuzzRequest,
+    ClassificationCandidateText,
+    ClassificationRequest,
     CommonKnowledgeRequest,
     ExtractionRequest,
     FactCandidate,
@@ -61,6 +65,7 @@ from sitg_bot.services.training_ai import (
     source_kind,
     text_fingerprint,
     validate_buzz_boundaries,
+    validate_classifications,
     validate_common_knowledge,
     validate_fact_candidates,
 )
@@ -82,6 +87,7 @@ FEATURE_BY_KIND = {
     ANALYSIS_DISSECTION: FEATURE_DISSECTION,
     ANALYSIS_BEST_BUZZ: FEATURE_BEST_BUZZ,
     ANALYSIS_COMMON_KNOWLEDGE: FEATURE_COMMON_KNOWLEDGE,
+    ANALYSIS_ANKI_CLASSIFICATION: FEATURE_ANKI_CLASSIFICATION,
 }
 
 REQUEST_ACTIVE_STATUSES = ("queued", "running")
@@ -689,6 +695,10 @@ class AnalysisService:
                 await self._run_common_knowledge(
                     artifact_id, lease_token, descriptor, initiating_owner
                 )
+            elif kind == ANALYSIS_ANKI_CLASSIFICATION:
+                await self._run_anki_classification(
+                    artifact_id, lease_token, descriptor, initiating_owner
+                )
             else:
                 await self._run_packet_scan(
                     artifact_id, lease_token, kind, instructions, descriptor, initiating_owner
@@ -747,6 +757,115 @@ class AnalysisService:
                 "value": value,
                 "language": source.language,
                 "population": source.population,
+            },
+        )
+
+    async def _run_anki_classification(
+        self,
+        artifact_id: UUID,
+        lease_token: UUID,
+        descriptor: Mapping[str, Any],
+        initiating_owner: UUID,
+    ) -> None:
+        """Classify import candidates in bounded, checkpointed provider batches."""
+        from sitg_bot.services.knowledge_anki import (
+            CLASSIFICATION_BATCH_CANDIDATES,
+            CLASSIFICATION_BATCH_CHARACTERS,
+            CLASSIFICATION_MAX_BATCHES,
+            classification_digest,
+        )
+        from sitg_bot.storage.models import KnowledgeImportRecord
+
+        async with self.database.transaction() as session:
+            import_row = await session.get(KnowledgeImportRecord, UUID(descriptor["import_id"]))
+            if (
+                import_row is None
+                or import_row.owner_id != initiating_owner
+                or import_row.type != "anki"
+            ):
+                raise PermissionError("Classification import is not available")
+            if classification_digest(import_row.candidates) != descriptor["candidate_digest"]:
+                raise ValueError("Classification candidates changed")
+            candidates = [
+                (
+                    value["id"],
+                    value["content"]["title"],
+                    value["content"]["description"],
+                )
+                for value in import_row.candidates
+            ]
+            artifact = await session.get(TrainingAnalysisArtifactRecord, artifact_id)
+            assert artifact is not None
+            checkpoint = dict(artifact.checkpoint or {})
+        batches: list[list[tuple[str, str, str]]] = []
+        current: list[tuple[str, str, str]] = []
+        characters = 0
+        for candidate in candidates:
+            length = len(candidate[1]) + len(candidate[2])
+            if current and (
+                len(current) >= CLASSIFICATION_BATCH_CANDIDATES
+                or characters + length > CLASSIFICATION_BATCH_CHARACTERS
+            ):
+                batches.append(current)
+                current, characters = [], 0
+            current.append(candidate)
+            characters += length
+        if current:
+            batches.append(current)
+        if not batches:
+            raise ValueError("The classification request has no candidates")
+        if len(batches) > CLASSIFICATION_MAX_BATCHES:
+            raise ValueError("Import is too large for tag classification")
+        allowed = tuple(descriptor.get("tag_names", []))
+        language = str(descriptor.get("language", "en"))
+        assignments: dict[str, list[str]] = dict(checkpoint.get("assignments", {}))
+        for index in range(int(checkpoint.get("chunks_done", 0)), len(batches)):
+            async with self.database.transaction() as session:
+                active = await session.scalar(
+                    select(func.count())
+                    .select_from(TrainingAnalysisRequestRecord)
+                    .where(
+                        TrainingAnalysisRequestRecord.artifact_id == artifact_id,
+                        TrainingAnalysisRequestRecord.status.in_(REQUEST_ACTIVE_STATUSES),
+                    )
+                )
+                if not active:
+                    await self._abandon(session, artifact_id, lease_token)
+                    return
+            batch = batches[index]
+            result = await self._provider_call(
+                self.provider.classify_facts,
+                ClassificationRequest(
+                    tuple(ClassificationCandidateText(*item) for item in batch),
+                    allowed,
+                    language,
+                ),
+            )
+            validated = validate_classifications(
+                result,
+                candidate_ids=[item[0] for item in batch],
+                allowed_tag_names=allowed,
+            )
+            assignments.update(
+                {item.candidate_id: list(item.tags) for item in validated}
+            )
+            await self._write_checkpoint(
+                artifact_id,
+                lease_token,
+                {
+                    "chunks_done": index + 1,
+                    "chunks_total": len(batches),
+                    "assignments": assignments,
+                },
+            )
+        await self._write_terminal(
+            artifact_id,
+            lease_token,
+            status="succeeded",
+            payload={
+                "assignments": assignments,
+                "digest": descriptor["candidate_digest"],
+                "tag_coverage": sorted(allowed),
             },
         )
 

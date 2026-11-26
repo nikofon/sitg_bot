@@ -28,6 +28,7 @@ from sitg_bot.services.analysis_jobs import (
 from sitg_bot.services.concurrency import StaleWriteError
 from sitg_bot.services.entitlements import TRAINING_FEATURES, EntitlementService
 from sitg_bot.services.knowledge import DEFAULT_TAG_COLOUR, KnowledgeService
+from sitg_bot.services.knowledge_anki import KnowledgeAnkiService
 from sitg_bot.services.knowledge_images import authorized_images, image_view
 from sitg_bot.services.knowledge_review import TAG_LABELS, KnowledgeReview, seed_tags
 from sitg_bot.services.knowledge_store import PostgresKnowledgeStore
@@ -109,6 +110,20 @@ class TrainingAnalysisAccess:
                 if fact.content_version != source["content_version"]:
                     raise PermissionError("Fact content changed")
             return
+        if source["type"] == "anki_tag_classification":
+            from sitg_bot.services.knowledge_anki import classification_digest
+
+            review = await session.get(KnowledgeImportRecord, UUID(source["import_id"]))
+            if (
+                review is None
+                or review.owner_id != owner
+                or review.type != "anki"
+                or review.status != "pending"
+            ):
+                raise LookupError("Import not found")
+            if classification_digest(review.candidates) != source["candidate_digest"]:
+                raise PermissionError("Import candidates changed")
+            return
         await self.packets.authorize(session, owner, UUID(source["packet_revision_id"]))
 
     async def load_question_texts(self, *, owner_player_id, source):
@@ -163,6 +178,7 @@ class KnowledgeApplication:
         self.entitlements = EntitlementService(database)
         self.reviews = KnowledgeReview(self)
         self.themes = KnowledgeThemes(self)
+        self.anki = KnowledgeAnkiService(self)
         self.settings = settings or provider_settings_from_environment()
         self.analysis = analysis or AnalysisService(
             database,
@@ -185,7 +201,11 @@ class KnowledgeApplication:
             features = {
                 feature: {
                     "enabled": True,
-                    "limit": 50 if feature == "common_knowledge" else 24,
+                    "limit": (
+                        50
+                        if feature == "common_knowledge"
+                        else (20 if feature == "anki_tag_classification" else 24)
+                    ),
                     "reset_period": "daily",
                     "cache_hit_charging": False,
                     "queued_request_cap": 3,

@@ -49,6 +49,11 @@ review decisions are immutable; identical retries return the same recorded resul
 tag seeds have a permanent per-user claim independent of the tag rows, so deleting a default
 stays effective. Public bare analysis artifacts are immutable and exact-source/profile/tag
 scoped; private upload checkpoints cannot become reusable cross-request caches.
+[Anki imports](anki-interchange.md) use the same selected review and fingerprint claims;
+plain note tags can create owner tags, while optional model suggestions can only reference
+the current owner palette. Classification output lives in private artifacts and suggestions
+are projected separately from immutable candidate text. Import approvals serialize quota
+checks and additions per account; failures roll back both facts and fingerprint claims.
 
 ## Assignment and versioning
 

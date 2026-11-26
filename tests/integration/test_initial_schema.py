@@ -36,7 +36,7 @@ from sitg_bot.storage.models import (
 )
 
 pytestmark = pytest.mark.integration
-HEAD_REVISION = "0032_play_history_revision_index"
+HEAD_REVISION = "0033_anki_interop"
 
 
 @pytest.fixture
@@ -65,6 +65,15 @@ async def assert_schema(database_url, *, empty=False):
                     assert len(inspector.get_check_constraints(name)) == sum(
                         isinstance(constraint, CheckConstraint) for constraint in table.constraints
                     ), name
+                    if name in {
+                        "knowledge_imports", "training_analysis_requests",
+                        "training_analysis_artifacts",
+                    }:
+                        checks = inspector.get_check_constraints(name)
+                        assert {value["name"] for value in checks} == {
+                            constraint.name for constraint in table.constraints
+                            if isinstance(constraint, CheckConstraint)
+                        }, name
                 player_columns = {column["name"] for column in inspector.get_columns("players")}
                 assert "display_name" not in player_columns
                 tournament_columns = {
@@ -251,8 +260,10 @@ def test_swiss_migration_refuses_to_discard_existing_swiss_stages(baseline_datab
                 assert view["stages"][0]["round_count"] == 3
                 assert view["stages"][0]["players_per_game"] == 4
                 assert len(view["stages"][0]["rounds"]) == 3
+                # 0032's concurrent-index autocommit boundary committed the 0033 rollback
+                # before the older Swiss guard refused; this downgrade is not atomic.
                 assert await session.scalar(text("SELECT version_num FROM alembic_version")) == (
-                    HEAD_REVISION
+                    "0032_play_history_revision_index"
                 )
         finally:
             await database.close()

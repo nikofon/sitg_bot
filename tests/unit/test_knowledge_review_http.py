@@ -27,6 +27,10 @@ class ReviewGateway(FakeGateway):
     [
         ("GET", f"themes?version_id={UUID(int=8)}", None, ActionCode.KNOWLEDGE_THEMES),
         ("GET", f"best_buzz_preview?version_id={UUID(int=8)}", None, ActionCode.BEST_BUZZ_PREVIEW),
+        ("POST", "anki_import", {"source_base64": "YWJj", "filename": "deck.apkg"},
+         ActionCode.KNOWLEDGE_ANKI_IMPORT),
+        ("POST", "anki_classify", {"import_id": str(UUID(int=9))},
+         ActionCode.KNOWLEDGE_ANKI_CLASSIFY),
         ("GET", "imports", None, ActionCode.KNOWLEDGE_IMPORTS),
         ("GET", "imports?cursor=opaque&limit=7", None, ActionCode.KNOWLEDGE_IMPORTS),
         ("GET", f"imports/{UUID(int=9)}", None, ActionCode.KNOWLEDGE_IMPORT_DETAIL),
@@ -80,6 +84,22 @@ async def test_review_transport_is_authenticated_typed_and_direct(method, path, 
         assert response.status == 200 and await response.json() == {"marker": "direct"}
     operation = gateway.requests[-1].operation
     assert operation.action == action
+    if action in (ActionCode.KNOWLEDGE_ANKI_IMPORT, ActionCode.KNOWLEDGE_ANKI_CLASSIFY):
+        app = dispatch_gateway()
+        importer, classifier = AsyncMock(return_value={"import_id": "i"}), AsyncMock(
+            return_value={"request_id": "r"}
+        )
+        app.knowledge = SimpleNamespace(anki=SimpleNamespace(
+            import_package=importer, classify=classifier,
+        ))
+        principal = (await auth.authorize_request(
+            "test-session", method="POST", action=action,
+        )).principal
+        await app._dispatch(principal, gateway.requests[-1])
+        if action == ActionCode.KNOWLEDGE_ANKI_IMPORT:
+            importer.assert_awaited_once_with(UUID(int=2), "YWJj", creation_key="review-transport")
+        else:
+            classifier.assert_awaited_once_with(UUID(int=2), UUID(int=9))
     if action == ActionCode.KNOWLEDGE_IMPORTS:
         assert operation.cursor == ("opaque" if "cursor=" in path else None)
         assert operation.limit == (7 if "limit=" in path else 100)

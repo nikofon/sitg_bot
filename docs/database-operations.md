@@ -64,6 +64,14 @@ chain require an intentional reset; stamping them with this revision is unsuppor
 Subsequent schema changes require new ordered migrations.
 
 Run `alembic upgrade head` against the server database before restarting after an update.
+Revision `0033_anki_interop` extends knowledge review and analysis-kind constraints for
+[Anki interchange](anki-interchange.md), adding disabled classification policy entries
+without enabling existing policies or changing runtime providers. Plain imports default to
+1,000 approved facts/player/day, independent of AI tiers. Downgrade requires cancelling
+active classification requests first (with workers stopped), removes staged Anki reviews
+and classification records, and preserves saved facts/images and usage ledgers. A downgrade
+past 0032 may already have committed the 0033 rollback before an older guard refuses:
+0032's concurrent-index autocommit boundary below is intentionally not atomic.
 Revision `0032_play_history_revision_index` adds only
 `ix_question_rounds_question_revision` on `question_rounds(question_revision_id)` for
 revision-scoped, page-batched normal-play history statistics. Child joins already have

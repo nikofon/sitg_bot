@@ -57,6 +57,9 @@ from sitg_bot.application.contracts import (
     GatewayError,
     GatewayRequest,
     GatewayResponse,
+    KnowledgeAnkiClassifyOperation,
+    KnowledgeAnkiExportOperation,
+    KnowledgeAnkiImportOperation,
     KnowledgeDeleteOperation,
     KnowledgeDissectionsOperation,
     KnowledgeFactOperation,
@@ -174,6 +177,7 @@ from sitg_bot.domain.training import TrainingSettings
 from sitg_bot.services.admin_auth import PlatformAdminAuthenticationService
 from sitg_bot.services.admin_management import AdminManagementService
 from sitg_bot.services.analysis_jobs import AnalysisRequestError
+from sitg_bot.services.anki_apkg import AnkiPackageError
 from sitg_bot.services.author_links import AuthorLinkService
 from sitg_bot.services.author_profiles import AuthorProfileService
 from sitg_bot.services.concurrency import StaleWriteError
@@ -378,6 +382,13 @@ ACTION_POLICIES.update(
             mutation=True, idempotency_required=True, sensitive_response=True
         ),
         ActionCode.KNOWLEDGE_IMPORT_DECIDE: ActionPolicy(
+            mutation=True, idempotency_required=True, sensitive_response=True
+        ),
+        ActionCode.KNOWLEDGE_ANKI_IMPORT: ActionPolicy(
+            mutation=True, idempotency_required=True, sensitive_response=True
+        ),
+        ActionCode.KNOWLEDGE_ANKI_EXPORT: ActionPolicy(sensitive_response=True),
+        ActionCode.KNOWLEDGE_ANKI_CLASSIFY: ActionPolicy(
             mutation=True, idempotency_required=True, sensitive_response=True
         ),
         ActionCode.KNOWLEDGE_DISSECT: ActionPolicy(
@@ -1255,6 +1266,19 @@ class ApplicationGateway:
             return await self.knowledge.reviews.decide(
                 player_id, **operation.model_dump(exclude={"action"})
             )
+        if isinstance(operation, KnowledgeAnkiImportOperation):
+            return await self.knowledge.anki.import_package(
+                player_id, operation.source_base64,
+                creation_key=request.metadata.idempotency_key,
+            )
+        if isinstance(operation, KnowledgeAnkiClassifyOperation):
+            return await self.knowledge.anki.classify(player_id, operation.import_id)
+        if isinstance(operation, KnowledgeAnkiExportOperation):
+            return {
+                "source_base64": await self.knowledge.anki.export_library(player_id),
+                "filename": "sitg-knowledge-library.apkg",
+                "content_type": "application/octet-stream",
+            }
         if isinstance(operation, KnowledgeDissectionsOperation):
             return await self.knowledge.dissections(player_id)
         if (
@@ -2338,6 +2362,13 @@ class ApplicationGateway:
                     if key in {"required", "available", "minimum", "maximum", "actual"}
                     and isinstance(value, int)
                 },
+            )
+        if isinstance(error, AnkiPackageError):
+            return GatewayError(
+                code=(ErrorCode.FEATURE_DISABLED if error.reason == "unsupported"
+                      else ErrorCode.VALIDATION_FAILED),
+                message_key=("error.anki_unsupported" if error.reason == "unsupported"
+                             else "error.anki_invalid_package"),
             )
         if isinstance(error, _AuthenticationRequired):
             code = ErrorCode.AUTHENTICATION_REQUIRED

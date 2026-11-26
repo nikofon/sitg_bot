@@ -25,6 +25,7 @@ from sitg_bot.storage.models import (
 
 PERIODS = {"hour": "hourly", "day": "daily", "week": "weekly"}
 THEME_FEATURES = ("dissection", "best_buzz")
+MANAGED_FEATURES = (*THEME_FEATURES, "anki_tag_classification")
 
 
 class AIAdministrationService:
@@ -59,12 +60,24 @@ class AIAdministrationService:
             period_bounds(PERIODS[saved_period], datetime.now(UTC))[1]
             if saved_period is not None else None
         )
+        from sitg_bot.services.knowledge_anki import anki_admin_settings
+
+        anki = anki_admin_settings(state)
         return {
             "version": state.admin_version,
             "dissection_enabled": free["dissection"].enabled,
             "best_buzz_enabled": free["best_buzz"].enabled,
-            "free": {key: free[key].limit for key in THEME_FEATURES},
-            "premium": {key: premium[key].limit for key in THEME_FEATURES},
+            "anki_tagging_enabled": free["anki_tag_classification"].enabled,
+            "anki_import_enabled": anki["import_enabled"],
+            "anki_import_limit": anki["import_limit"],
+            "free": {
+                **{key: free[key].limit for key in THEME_FEATURES},
+                "anki_tagging": free["anki_tag_classification"].limit,
+            },
+            "premium": {
+                **{key: premium[key].limit for key in THEME_FEATURES},
+                "anki_tagging": premium["anki_tag_classification"].limit,
+            },
             "reset_period": period,
             "reset_at": reset_at,
             "quota_generation": state.quota_generation,
@@ -96,11 +109,22 @@ class AIAdministrationService:
                         limit=getattr(quotas, key),
                         reset_period=PERIODS[operation.reset_period],
                     )
+                payload["anki_tag_classification"].update(
+                    enabled=operation.anki_tagging_enabled,
+                    limit=quotas.anki_tagging,
+                    reset_period=PERIODS[operation.reset_period],
+                )
                 version = await self.entitlements.create_policy(session, payload)
                 # Persist each appended version before allocating the next one.
                 await session.flush()
                 setattr(state, tier + "_policy_version", version)
-            state.admin_features = {"reset_period": operation.reset_period}
+            state.admin_features = {
+                "reset_period": operation.reset_period,
+                "anki": {
+                    "import_enabled": operation.anki_import_enabled,
+                    "import_limit": operation.anki_import_limit,
+                },
+            }
             state.admin_version += 1
             state.updated_at = datetime.now(UTC)
             await session.flush()

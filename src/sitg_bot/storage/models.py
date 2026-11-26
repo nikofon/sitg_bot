@@ -2610,7 +2610,10 @@ class TrainingAnalysisArtifactRecord(Base):
 
     __table_args__ = (
         UniqueConstraint("artifact_key", name="uq_training_analysis_artifacts_key"),
-        CheckConstraint("kind IN ('dissection', 'best_buzz', 'common_knowledge')"),
+        CheckConstraint(
+            "kind IN ('dissection', 'best_buzz', 'common_knowledge', 'anki_tag_classification')",
+            name="ck_training_analysis_artifacts_anki_kind",
+        ),
         CheckConstraint("generation >= 1"),
         CheckConstraint(
             "status IN ('pending', 'running', 'succeeded', 'partially_succeeded', "
@@ -2676,7 +2679,10 @@ class TrainingAnalysisRequestRecord(Base):
 
     __table_args__ = (
         UniqueConstraint("request_id", name="uq_training_analysis_requests_request"),
-        CheckConstraint("kind IN ('dissection', 'best_buzz', 'common_knowledge')"),
+        CheckConstraint(
+            "kind IN ('dissection', 'best_buzz', 'common_knowledge', 'anki_tag_classification')",
+            name="ck_training_analysis_requests_anki_kind",
+        ),
         CheckConstraint("length(request_id) > 0"),
         CheckConstraint(
             "status IN ('queued', 'running', 'succeeded', 'partially_succeeded', "
@@ -2733,7 +2739,9 @@ class KnowledgeImportRecord(Base):
     __table_args__ = (
         UniqueConstraint("owner_id", "creator_id", "creation_key_hash",
                          name="uq_knowledge_imports_owner_id_creator_id_creation_key_hash"),
-        CheckConstraint("type IN ('dissection', 'collection')"),
+        CheckConstraint(
+            "type IN ('dissection', 'collection', 'anki')", name="ck_knowledge_imports_anki_type"
+        ),
         CheckConstraint("status IN ('working', 'pending', 'approved', 'rejected', 'failed')"),
     )
 

@@ -9,9 +9,12 @@ from sqlalchemy import func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import defer
 
-from sitg_bot.domain.knowledge import FactContent, SourceLink
+from sitg_bot.domain.knowledge import FactContent, FactProvenance, SourceLink
+from sitg_bot.services.analysis_jobs import AnalysisFeatureDisabledError, AnalysisQuotaExceededError
 from sitg_bot.services.concurrency import StaleWriteError
+from sitg_bot.services.entitlements import period_bounds
 from sitg_bot.services.knowledge import _decode_cursor, _encode_cursor
+from sitg_bot.services.knowledge_anki import anki_admin_settings
 from sitg_bot.services.knowledge_images import image_view
 from sitg_bot.services.knowledge_store import PostgresKnowledgeStore
 from sitg_bot.services.training_access import require_trainee
@@ -27,6 +30,7 @@ from sitg_bot.storage.models import (
     LogicalPacketRecord,
     PacketVersionRecord,
     PlayerRecord,
+    TrainingPolicyStateRecord,
 )
 
 DEFAULT_TAG_LABELS = (
@@ -374,6 +378,9 @@ class KnowledgeReview:
             if row.dissection_id:
                 dissection = await session.get(KnowledgeDissectionRecord, row.dissection_id)
                 await self.app.packets.authorize(session, actor, UUID(dissection.packet_revision))
+            if row.type == "anki":
+                # Lazy, idempotent application of a finished tag classification.
+                await self.app.anki.reconcile_classification(session, row)
             hashes, titles = await self._dedupe(session, actor, row.candidates)
             sections = {"new": [], "potential_duplicates": [], "duplicates": []}
             image_ids = sorted({
@@ -404,16 +411,23 @@ class KnowledgeReview:
                         "description": content.description,
                         "author": content.author,
                         "links": [asdict(link) for link in content.links],
-                        "images": [images[image] for image in content.image_ids if image in images],
+                        "images": [images[image] for image in content.image_ids
+                                    if image in images],
                         "tag_names": candidate.get("tag_names", []),
+                        "suggested_tag_names": candidate.get("suggested_tag_names", []),
                         "selected": bucket != "duplicates",
                     }
                 )
-            return {
+            response = {
                 **(await self._cards(session, actor, [row]))[0],
                 "sections": sections,
                 "approved_count": (row.decision or {}).get("approved_count", 0),
             }
+            if row.type == "anki":
+                response["ai_classification"] = await self.app.anki.classification_state(
+                    session, row
+                )
+            return response
 
     async def decide(self, actor, *, import_id, decision, selected_candidate_ids=None):
         async with self.database.transaction() as session:
@@ -427,6 +441,9 @@ class KnowledgeReview:
             await require_trainee(session, actor, lock=True)
             if preview.dissection_id:
                 await self.app.packets.authorize(session, actor, UUID(dissection.packet_revision))
+            if preview.type == "anki":
+                # A classification finishing after the review was opened still applies.
+                await self.app.anki.reconcile_classification(session, preview)
             row = await self._owned(session, actor, import_id)
             if decision == "approve" and selected_candidate_ids is None:
                 raise ValueError("Explicit selected candidate IDs are required")
@@ -458,6 +475,67 @@ class KnowledgeReview:
                 "approved_count": approved,
                 "skipped_count": skipped,
             }
+
+    async def _approve_anki(self, session, row, candidates, skipped):
+        """Create facts from selected Anki candidates under the admin import quota.
+
+        Plain Anki note tags may create palette tags (the importer owns them),
+        with deleted default-label tags never reseeded; model suggestions may
+        only use tags that currently exist. Rejections, retries and duplicates
+        never consume quota; concurrent approvals are serialized per account.
+        """
+        from sitg_bot.services.ai_administration import PERIODS
+
+        if candidates:
+            state = await session.get(
+                TrainingPolicyStateRecord, 1, with_for_update={"read": True}
+            )
+            settings = anki_admin_settings(state)
+            if not settings["import_enabled"]:
+                raise AnalysisFeatureDisabledError("Anki import is disabled")
+            limit = settings["import_limit"]
+            if limit is not None:
+                if limit < 0 or type(limit) is not int:
+                    raise ValueError("Invalid Anki import limit")
+                start, _ = period_bounds(
+                    PERIODS.get(settings["reset_period"], "daily"), datetime.now(UTC)
+                )
+                imported = await session.scalar(
+                    select(func.count()).select_from(KnowledgeFactRecord).where(
+                        KnowledgeFactRecord.owner_id == row.owner_id,
+                        KnowledgeFactRecord.provenance["origin"].astext == "anki",
+                        KnowledgeFactRecord.created_at >= start,
+                    )
+                )
+                if (imported or 0) + len(candidates) > limit:
+                    raise AnalysisQuotaExceededError(
+                        "Anki import quota is exhausted for this period"
+                    )
+        service = self.app.service(session)
+        palette = {tag.name for tag in await service.store.tags_for_owner(row.owner_id)}
+        seeded = await session.get(KnowledgeTagSeedRecord, row.owner_id) is not None
+        for candidate in candidates:
+            content = content_of(candidate)
+            names = [
+                name
+                for name in candidate.get("tag_names", [])
+                if not seeded or name not in TAG_LABELS or name in palette
+            ]
+            # Model suggestions never create or resurrect tags: palette members only.
+            for name in candidate.get("suggested_tag_names", []):
+                if name in palette and name not in names and len(names) < 32:
+                    names.append(name)
+            await service.create_fact(
+                row.owner_id,
+                title=content.title,
+                description=content.description,
+                author=content.author,
+                links=content.links,
+                image_ids=content.image_ids,
+                tag_names=names,
+                provenance=FactProvenance(origin="anki"),
+            )
+        return len(candidates), skipped
 
     async def _approve(self, session, row, selected):
         service = self.app.service(session)
@@ -496,6 +574,8 @@ class KnowledgeReview:
                 skipped += 1
                 continue
             candidates.append(value)
+        if row.type == "anki":
+            return await self._approve_anki(session, row, candidates, skipped)
         if row.type == "dissection":
             dissection = await session.get(KnowledgeDissectionRecord, row.dissection_id)
             partial = dissection.status == "partially_succeeded"

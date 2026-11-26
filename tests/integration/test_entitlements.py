@@ -61,8 +61,9 @@ def ai_settings(version=1, **overrides):
     return {
         "expected_version": version,
         "dissection_enabled": True, "best_buzz_enabled": True,
-        "free": {"dissection": 2, "best_buzz": 3},
-        "premium": {"dissection": None, "best_buzz": 10},
+        "anki_tagging_enabled": True, "anki_import_enabled": True, "anki_import_limit": 1000,
+        "free": {"dissection": 2, "best_buzz": 3, "anki_tagging": 2},
+        "premium": {"dissection": None, "best_buzz": 10, "anki_tagging": 10},
         "reset_period": "day", **overrides,
     }
 
@@ -97,7 +98,9 @@ async def test_ai_admin_defaults_explicit_settings_and_version_fencing(database)
     initial = await service.read(actor)
     assert initial["version"] == 1 and initial["quota_generation"] == 0
     assert initial["reset_at"] is None
-    assert initial["free"] == initial["premium"] == {"dissection": 24, "best_buzz": 24}
+    assert initial["free"] == initial["premium"] == {
+        "dissection": 24, "best_buzz": 24, "anki_tagging": 20,
+    }
     assert not initial["dissection_enabled"] and not initial["best_buzz_enabled"]
     before = await service.entitlements.capabilities(player)
     assert not before["dissection"].enabled
@@ -145,7 +148,9 @@ async def test_ai_reset_metadata_requires_saved_settings_not_quota_reset(
     before = await service.entitlements.capabilities(player, now=moment)
     initial = await service.read(actor)
     assert initial["reset_at"] is None and initial["reset_period"] == "day"
-    assert initial["free"] == initial["premium"] == {"dissection": 7, "best_buzz": 8}
+    assert initial["free"] == initial["premium"] == {
+        "dissection": 7, "best_buzz": 8, "anki_tagging": None,
+    }
     reset = await service.reset(actor, expected_version=initial["version"], confirm=True)
     assert reset["version"] == 2 and reset["quota_generation"] == 1
     assert reset["reset_at"] is None
@@ -200,7 +205,7 @@ async def test_ai_manual_tiers_unlimited_zero_no_ai_and_shared_budget(database):
     assert all(not item.enabled for item in status.values())
     await service.tier(actor, player_id=player, tier="free")
     await service.update(actor, **ai_settings(version=3,
-        free={"dissection": 0, "best_buzz": 3}))
+        free={"dissection": 0, "best_buzz": 3, "anki_tagging": 2}))
     with pytest.raises(QuotaExceededError):
         await reserve(database, player, "zero")
     async with database.transaction() as session:
@@ -306,9 +311,9 @@ async def test_ai_reset_preserves_inflight_and_identities_and_all_features(datab
                 feature=feature, request_id="old-" + feature)
     async with database.transaction() as session:
         count = await session.scalar(select(func.count()).select_from(TrainingUsageLedgerRecord))
-        assert count == 9
+        assert count == 3 * len(TRAINING_FEATURES)
         periods = list(await session.scalars(select(TrainingUsagePeriodRecord)))
-        assert len(periods) == 6
+        assert len(periods) == 2 * len(TRAINING_FEATURES)
         assert all(p.reserved == 0 and p.settled == 1 for p in periods if p.quota_generation == 0)
         assert all(p.reserved == 1 and p.settled == 0 for p in periods if p.quota_generation == 1)
         for method in (service.entitlements.settle, service.entitlements.release):

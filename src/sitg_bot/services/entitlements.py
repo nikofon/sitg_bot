@@ -37,7 +37,13 @@ from sitg_bot.storage.models import (
 FEATURE_DISSECTION = "dissection"
 FEATURE_COMMON_KNOWLEDGE = "common_knowledge"
 FEATURE_BEST_BUZZ = "best_buzz"
-TRAINING_FEATURES = (FEATURE_DISSECTION, FEATURE_COMMON_KNOWLEDGE, FEATURE_BEST_BUZZ)
+FEATURE_ANKI_CLASSIFICATION = "anki_tag_classification"
+TRAINING_FEATURES = (
+    FEATURE_DISSECTION,
+    FEATURE_COMMON_KNOWLEDGE,
+    FEATURE_BEST_BUZZ,
+    FEATURE_ANKI_CLASSIFICATION,
+)
 
 RESET_NONE = "none"
 RESET_HOURLY = "hourly"
@@ -141,7 +147,11 @@ def parse_feature_policies(payload: Mapping[str, Any]) -> dict[str, FeaturePolic
 DEFAULT_POLICY_PAYLOAD: dict[str, Any] = {
     feature: {
         "enabled": False,
-        "limit": 50 if feature == FEATURE_COMMON_KNOWLEDGE else 24,
+        "limit": (
+            50
+            if feature == FEATURE_COMMON_KNOWLEDGE
+            else (20 if feature == FEATURE_ANKI_CLASSIFICATION else 24)
+        ),
         "reset_period": RESET_DAILY,
         "cache_hit_charging": False,
         "queued_request_cap": 3,
@@ -359,7 +369,13 @@ class EntitlementService:
                     cache_hit_charging=policy.cache_hit_charging,
                     queued_request_cap=policy.queued_request_cap,
                     in_flight_request_cap=policy.in_flight_request_cap,
-                    unit="estimates" if feature == FEATURE_COMMON_KNOWLEDGE else "themes",
+                    unit=(
+                        "runs"
+                        if feature == FEATURE_ANKI_CLASSIFICATION
+                        else (
+                            "estimates" if feature == FEATURE_COMMON_KNOWLEDGE else "themes"
+                        )
+                    ),
                 )
             return statuses
 
@@ -629,7 +645,13 @@ class EntitlementService:
                 else state.free_policy_version or default_version
             )
             overrides = await self._policies_version(session, version)
-            for key in (FEATURE_DISSECTION, FEATURE_BEST_BUZZ):
+            for key in (
+                FEATURE_DISSECTION,
+                FEATURE_BEST_BUZZ,
+                FEATURE_ANKI_CLASSIFICATION,
+            ):
+                if key not in overrides:
+                    continue
                 policies[key] = replace(
                     policies[key], enabled=overrides[key].enabled,
                     limit=overrides[key].limit, reset_period=overrides[key].reset_period,

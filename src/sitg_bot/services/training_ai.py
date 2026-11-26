@@ -26,7 +26,13 @@ from sitg_bot.domain.knowledge import SOURCE_URL_MAX
 ANALYSIS_DISSECTION = "dissection"
 ANALYSIS_BEST_BUZZ = "best_buzz"
 ANALYSIS_COMMON_KNOWLEDGE = "common_knowledge"
-ANALYSIS_KINDS = (ANALYSIS_DISSECTION, ANALYSIS_BEST_BUZZ, ANALYSIS_COMMON_KNOWLEDGE)
+ANALYSIS_ANKI_CLASSIFICATION = "anki_tag_classification"
+ANALYSIS_KINDS = (
+    ANALYSIS_DISSECTION,
+    ANALYSIS_BEST_BUZZ,
+    ANALYSIS_COMMON_KNOWLEDGE,
+    ANALYSIS_ANKI_CLASSIFICATION,
+)
 
 DEFAULT_LANGUAGE = "en"
 DEFAULT_POPULATION = "general"
@@ -276,6 +282,32 @@ class CommonKnowledgeRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class ClassificationCandidateText:
+    """One import review candidate as untrusted classification input."""
+
+    candidate_id: str
+    title: str
+    description: str
+
+
+@dataclass(frozen=True, slots=True)
+class ClassificationRequest:
+    """Assign only allowed palette tags to the supplied import candidates."""
+
+    candidates: tuple[ClassificationCandidateText, ...]
+    allowed_tag_names: tuple[str, ...]
+    language: str
+
+
+@dataclass(frozen=True, slots=True)
+class FactClassification:
+    """Model-assigned tags for exactly one supplied candidate."""
+
+    candidate_id: str
+    tags: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class DissectionSource:
     """An authorized packet revision to dissect into fact candidates."""
 
@@ -303,7 +335,19 @@ class CommonKnowledgeSource:
     population: str = DEFAULT_POPULATION
 
 
-AnalysisSource = DissectionSource | BestBuzzSource | CommonKnowledgeSource
+@dataclass(frozen=True, slots=True)
+class AnkiTagClassificationSource:
+    """A pending Anki import review: identity, digest, language and tag palette."""
+
+    import_id: UUID
+    candidate_digest: str
+    language: str = DEFAULT_LANGUAGE
+    tag_names: tuple[str, ...] = ()
+
+
+AnalysisSource = (
+    DissectionSource | BestBuzzSource | CommonKnowledgeSource | AnkiTagClassificationSource
+)
 
 
 def source_kind(source: AnalysisSource) -> str:
@@ -314,6 +358,8 @@ def source_kind(source: AnalysisSource) -> str:
         return ANALYSIS_BEST_BUZZ
     if isinstance(source, CommonKnowledgeSource):
         return ANALYSIS_COMMON_KNOWLEDGE
+    if isinstance(source, AnkiTagClassificationSource):
+        return ANALYSIS_ANKI_CLASSIFICATION
     raise ValueError(f"Unknown analysis source {source!r}")
 
 
@@ -334,6 +380,14 @@ def source_descriptor(source: AnalysisSource) -> dict[str, Any]:
             "question_revision_ids": [str(item) for item in source.question_revision_ids],
             "question_token_target_chars": source.question_token_target_chars,
             "language": source.language,
+        }
+    if kind == ANALYSIS_ANKI_CLASSIFICATION:
+        return {
+            "type": kind,
+            "import_id": str(source.import_id),
+            "candidate_digest": source.candidate_digest,
+            "language": source.language,
+            "tag_names": list(source.tag_names),
         }
     return {
         "type": kind,
@@ -362,6 +416,13 @@ def source_from_descriptor(descriptor: Mapping[str, Any]) -> AnalysisSource:
             ),
             question_token_target_chars=int(descriptor.get("question_token_target_chars", 10)),
             language=str(descriptor.get("language", DEFAULT_LANGUAGE)),
+        )
+    if kind == ANALYSIS_ANKI_CLASSIFICATION:
+        return AnkiTagClassificationSource(
+            import_id=UUID(descriptor["import_id"]),
+            candidate_digest=str(descriptor["candidate_digest"]),
+            language=str(descriptor.get("language", DEFAULT_LANGUAGE)),
+            tag_names=tuple(str(value) for value in descriptor.get("tag_names", [])),
         )
     if kind == ANALYSIS_COMMON_KNOWLEDGE:
         return CommonKnowledgeSource(
@@ -393,6 +454,14 @@ def source_fingerprint_of(source: AnalysisSource) -> str:
         return text_fingerprint(
             ANALYSIS_COMMON_KNOWLEDGE, source.fact_content, source.language, source.population
         )
+    if isinstance(source, AnkiTagClassificationSource):
+        return text_fingerprint(
+            ANALYSIS_ANKI_CLASSIFICATION,
+            str(source.import_id),
+            source.candidate_digest,
+            source.language,
+            *(sorted(source.tag_names)),
+        )
     raise ValueError(f"Unknown analysis source {source!r}")
 
 
@@ -420,6 +489,10 @@ class AnalysisProvider(Protocol):
     async def estimate_common_knowledge(
         self, request: CommonKnowledgeRequest
     ) -> CommonKnowledgeEstimate: ...
+
+    async def classify_facts(
+        self, request: ClassificationRequest
+    ) -> tuple[FactClassification, ...]: ...
 
 
 def validate_http_url(url: str) -> str:
@@ -548,6 +621,44 @@ def validate_common_knowledge(value: int) -> int:
     return value
 
 
+def validate_classifications(
+    classifications: Sequence[FactClassification],
+    *,
+    candidate_ids: Collection[str],
+    allowed_tag_names: Collection[str],
+    max_tags: int = 32,
+) -> tuple[FactClassification, ...]:
+    """Validate model tag assignments: known candidates, palette-only tags."""
+    allowed = set(allowed_tag_names)
+    known = set(candidate_ids)
+    if len(known) != len(candidate_ids):
+        raise AnalysisValidationError("Duplicate classification candidate ID")
+    validated: list[FactClassification] = []
+    covered: set[str] = set()
+    for classification in classifications:
+        if classification.candidate_id not in known:
+            raise AnalysisValidationError(
+                f"Classification cites unknown candidate {classification.candidate_id!r}"
+            )
+        if classification.candidate_id in covered:
+            raise AnalysisValidationError("Duplicate classification candidate ID")
+        covered.add(classification.candidate_id)
+        tags = tuple(classification.tags)
+        if (
+            len(tags) > max_tags
+            or len(set(tags)) != len(tags)
+            or any(
+                not isinstance(tag, str) or not 1 <= len(tag) <= 64 for tag in tags
+            )
+            or not set(tags) <= allowed
+        ):
+            raise AnalysisValidationError(
+                "Classification contains unknown, invalid or repeated tags"
+            )
+        validated.append(FactClassification(classification.candidate_id, tags))
+    return tuple(validated)
+
+
 def chunk_questions(chunk: SourceChunk) -> tuple[tuple[UUID, str], ...]:
     if chunk.questions:
         return tuple((question.question_revision_id, question.text) for question in chunk.questions)
@@ -585,6 +696,7 @@ class FakeAnalysisProvider:
         self.cached_response = None
         self.buzz_calls: list[BuzzRequest] = []
         self.knowledge_calls: list[CommonKnowledgeRequest] = []
+        self.classification_calls: list[ClassificationRequest] = []
         self.extract_failures: list[BaseException] = []
         self.buzz_failures: list[BaseException] = []
         self.knowledge_failures: list[BaseException] = []
@@ -595,6 +707,10 @@ class FakeAnalysisProvider:
         self.knowledge_response: (
             Callable[[CommonKnowledgeRequest], CommonKnowledgeEstimate] | None
         ) = None
+        self.classification_response: (
+            Callable[[ClassificationRequest], tuple[FactClassification, ...]] | None
+        ) = None
+        self.classification_failures: list[BaseException] = []
         self.provider_request_ids: list[str] = []
         self._in_flight = 0
         self.max_in_flight = 0
@@ -711,5 +827,23 @@ class FakeAnalysisProvider:
             if self.knowledge_response is not None:
                 return self.knowledge_response(request)
             return CommonKnowledgeEstimate(50)
+        finally:
+            self._exit()
+
+    async def classify_facts(
+        self, request: ClassificationRequest
+    ) -> tuple[FactClassification, ...]:
+        self.classification_calls.append(request)
+        request_id = self._enter()
+        try:
+            await self._settle()
+            failure = self._next_failure(self.classification_failures)
+            if failure is not None:
+                raise self._uncertain(failure, request_id)
+            if self.classification_response is not None:
+                return self.classification_response(request)
+            return tuple(
+                FactClassification(candidate.candidate_id, ()) for candidate in request.candidates
+            )
         finally:
             self._exit()

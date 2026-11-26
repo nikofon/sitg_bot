@@ -5,6 +5,14 @@ Knowledge and analysis/entitlement services use shared SQLAlchemy metadata.
 connects persistence, source access, staged fact review, statistics and Best buzz.
 See [database operations](database-operations.md#schema-baseline) for migrations.
 
+## Anki interchange
+
+The backend supports owner-only legacy `.apkg` export and staged selected import, with
+optional palette-only AI tagging and import/tagging controls in the administrator AI settings.
+See [Anki interchange](anki-interchange.md) for exact API/limits, quota distinctions,
+format/media mapping, migration and verification limitations. Mini App controls/localization
+remain a subsequent UI batch; plain import never requires or calls AI.
+
 ## Integration decisions
 
 - Sharing stages an immutable private review of the current collection. Only the
