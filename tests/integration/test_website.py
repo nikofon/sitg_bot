@@ -158,8 +158,11 @@ async def test_ai_admin_authenticated_loopback_reaches_real_gateway_and_policies
         values = {
             "expected_version": initial["version"],
             "dissection_enabled": True, "best_buzz_enabled": True,
-            "free": {"dissection": 0, "best_buzz": 3},
-            "premium": {"dissection": None, "best_buzz": 10}, "reset_period": "day",
+            "anki_import_enabled": True, "anki_import_limit": 1000,
+            "anki_tagging_enabled": True,
+            "free": {"dissection": 0, "best_buzz": 3, "anki_tagging": 2},
+            "premium": {"dissection": None, "best_buzz": 10, "anki_tagging": None},
+            "reset_period": "day",
         }
         for method, path, body in (
             ("GET", "settings", None), ("GET", "provider", None),
@@ -179,6 +182,8 @@ async def test_ai_admin_authenticated_loopback_reaches_real_gateway_and_policies
         assert saved["version"] == initial["version"] + 1
         assert saved["free"] == values["free"] and saved["premium"] == values["premium"]
         assert saved["dissection_enabled"] and saved["best_buzz_enabled"]
+        assert saved["anki_import_enabled"] and saved["anki_tagging_enabled"]
+        assert saved["anki_import_limit"] == values["anki_import_limit"]
         assert saved["reset_period"] == "day"
         reset_at = datetime.fromisoformat(saved["reset_at"])
         assert reset_at.tzinfo == UTC
@@ -188,7 +193,9 @@ async def test_ai_admin_authenticated_loopback_reaches_real_gateway_and_policies
         async with database.sessions() as session:
             state = await session.get(TrainingPolicyStateRecord, 1)
             assert state.admin_version == saved["version"]
-            assert state.admin_features == {"reset_period": "day"}
+            assert state.admin_features == {
+                "reset_period": "day", "anki": {"import_enabled": True, "import_limit": 1000},
+            }
             assert state.free_policy_version and state.premium_policy_version
 
         expected_player = {"id": str(player), "name": "Bridge player", "tier": "free"}
@@ -199,6 +206,8 @@ async def test_ai_admin_authenticated_loopback_reaches_real_gateway_and_policies
         free = (await request("GET", capabilities_path, ordinary))["features"]
         assert free["dissection"]["limit"] == 0 and not free["dissection"]["allowed"]
         assert free["best_buzz"]["remaining"] == 3 and free["best_buzz"]["allowed"]
+        assert free["anki_tag_classification"]["remaining"] == 2
+        assert free["anki_tag_classification"]["unit"] == "runs"
         for tier in ("premium", "no_ai", "free"):
             assigned = await request("POST", base + "tier",
                                      body={"player_id": str(player), "tier": tier})
@@ -210,6 +219,8 @@ async def test_ai_admin_authenticated_loopback_reaches_real_gateway_and_policies
                 assert features["dissection"]["remaining"] is None
                 assert features["dissection"]["allowed"]
                 assert features["best_buzz"]["remaining"] == 10
+                assert features["anki_tag_classification"]["remaining"] is None
+                assert features["anki_tag_classification"]["allowed"]
             elif tier == "no_ai":
                 assert all(not item["enabled"] and not item["allowed"]
                            for item in features.values())

@@ -4,13 +4,17 @@ import asyncio
 import base64
 import zipfile
 from io import BytesIO
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
+from aiohttp.test_utils import TestClient, TestServer
 from conftest import create_player
 from sqlalchemy import select
 from test_training_knowledge import application
+from test_website import ORIGIN, auth_service, login_data
 
+from sitg_bot.application.gateway import ApplicationGateway
+from sitg_bot.miniapp_http import MiniAppHttpServer
 from sitg_bot.services.analysis_jobs import (
     AnalysisFeatureDisabledError,
     AnalysisQuotaExceededError,
@@ -23,6 +27,7 @@ from sitg_bot.storage.models import (
     KnowledgeFactRecord,
     KnowledgeImageRecord,
     KnowledgeImportRecord,
+    PlatformAdministratorRecord,
     TrainingAnalysisRequestRecord,
     TrainingPolicyStateRecord,
     TrainingUsagePeriodRecord,
@@ -133,6 +138,107 @@ async def test_import_stages_owner_private_review_without_provider_calls(databas
     assert not app.analysis.provider.extract_calls
     assert not app.analysis.provider.knowledge_calls
     assert not app.analysis.provider.buzz_calls
+
+
+async def test_authenticated_anki_review_approval_and_binary_export_bridge(database):
+    """Bind HTTP payloads to real owner-private review, quota and export services."""
+    owner = await create_player(database, 7950, "anki-http-owner")
+    admin = await create_player(database, 7951, "anki-http-admin")
+    await create_player(database, 7952, "anki-http-peer")
+    # Keep the importing owner on managed policies, not the fixture's custom category.
+    app = await application(database, admin)
+    await app.initialize()
+    async with database.transaction() as session:
+        session.add(PlatformAdministratorRecord(player_id=admin))
+    auth = auth_service(database)
+    credentials = [await auth.create_website_session(login_data(identity), origin=ORIGIN)
+                   for identity in (7950, 7951, 7952)]
+    owner_session, admin_session, peer_session = credentials
+    http = MiniAppHttpServer(
+        auth, ApplicationGateway(database, knowledge=app), website_origins={ORIGIN},
+    )
+    async with TestClient(TestServer(http.application, host="127.0.0.1")) as client:
+        async def request(method, path, body=None, *, actor=owner_session, status=200, key=None):
+            headers = {"Origin": ORIGIN, "Cookie": f"__Host-sitg_session={actor.session_token}"}
+            if method == "POST":
+                headers.update({"X-CSRF-Token": actor.csrf_token,
+                                "X-Idempotency-Key": key or str(uuid4())})
+            response = await client.request(
+                method, "/api/miniapp/" + path, headers=headers, json=body,
+            )
+            assert response.status == status, await response.text()
+            if response.content_type == "application/octet-stream":
+                assert response.headers["Cache-Control"] == "no-store"
+                assert response.headers["X-Content-Type-Options"] == "nosniff"
+                assert response.headers["Content-Disposition"] == (
+                    'attachment; filename="sitg-knowledge-library.apkg"'
+                )
+                return await response.read()
+            return await response.json()
+
+        settings = await request("GET", "admin/ai/settings", actor=admin_session)
+        saved = await request("POST", "admin/ai/settings", {
+            "expected_version": settings["version"], "dissection_enabled": False,
+            "best_buzz_enabled": False, "anki_import_enabled": True, "anki_import_limit": 1,
+            "anki_tagging_enabled": True, "reset_period": "day",
+            "free": {"dissection": 0, "best_buzz": 0, "anki_tagging": 0},
+            "premium": {"dissection": None, "best_buzz": None, "anki_tagging": None},
+        }, actor=admin_session)
+        await request("POST", "admin/ai/tier", {"player_id": str(owner), "tier": "no_ai"},
+                      actor=admin_session)
+        body = {"source_base64": package(("Selected", "Saved body", (), ()),
+                                         ("Unselected", "Not saved", (), ())),
+                "filename": "legacy.apkg"}
+        staged = await request("POST", "knowledge/anki_import", body, key="http-stage")
+        assert staged["status"] == "pending" and staged["imported_count"] == 0
+        assert await request("POST", "knowledge/anki_import", body, key="http-stage") == staged
+        identity = staged["import_id"]
+        detail = await request("GET", f"knowledge/imports/{identity}")
+        assert detail["type"] == "anki" and detail["ai_classification"] is None
+        assert not (await request("GET", "knowledge/imports", actor=peer_session))["items"]
+        denied = await request("GET", f"knowledge/imports/{identity}",
+                               actor=peer_session, status=404)
+        assert denied["error"]["code"] == "not_found"
+        await request("GET", "knowledge/tags")
+        denied = await request("POST", "knowledge/anki_classify", {"import_id": identity},
+                               status=403)
+        assert denied["error"]["code"] == "feature_disabled"
+        selected = next(value["id"] for value in all_candidates(detail)
+                        if value["title"] == "Selected")
+        approval = {"import_id": identity, "decision": "approve",
+                    "selected_candidate_ids": [selected]}
+        approved = await request("POST", "knowledge/import_decide", approval, key="http-approve")
+        assert approved["approved_count"] == 1
+        assert await request("POST", "knowledge/import_decide", approval,
+                             key="http-approve") == approved
+        exported = read_package(await request("GET", "knowledge/anki_export"))
+        assert [(note.fields[0], note.fields[1]) for note in exported.notes] == [
+            ("Selected", "Saved body"),
+        ]
+        denied = await request("GET", "knowledge/anki_export", actor=peer_session, status=400)
+        assert denied["error"]["code"] == "validation_failed"
+        # AI generation reset cannot free the independent newly-approved-fact quota.
+        await request("POST", "admin/ai/reset", {
+            "expected_version": saved["version"], "confirm": True,
+        }, actor=admin_session)
+        await request("POST", "admin/ai/tier", {"player_id": str(owner), "tier": "free"},
+                      actor=admin_session)
+        repeated = await request("POST", "knowledge/anki_import", body)
+        denied = await request("POST", "knowledge/anki_classify",
+                               {"import_id": repeated["import_id"]}, status=429)
+        assert denied["error"]["code"] == "quota_exceeded"
+        detail = await request("GET", "knowledge/imports/" + repeated["import_id"])
+        approval = {"import_id": repeated["import_id"], "decision": "approve",
+                    "selected_candidate_ids": [value["id"] for value in all_candidates(detail)]}
+        denied = await request("POST", "knowledge/import_decide", approval, status=429)
+        assert denied["error"]["code"] == "quota_exceeded"
+        approval["selected_candidate_ids"] = [value["id"] for value in all_candidates(detail)
+                                              if value["title"] == "Selected"]
+        duplicate = await request("POST", "knowledge/import_decide", approval)
+        assert duplicate["approved_count"] == 0 and duplicate["skipped_count"] == 1
+    provider = app.analysis.provider
+    assert not (provider.classification_calls or provider.extract_calls
+                or provider.knowledge_calls or provider.buzz_calls)
 
 
 async def test_import_replays_identical_idempotency_key(database):
