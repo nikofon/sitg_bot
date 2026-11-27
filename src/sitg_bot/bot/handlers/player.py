@@ -594,7 +594,9 @@ async def handle_player_menu_action(
         if player_action == "player.tournament.create_lobby":
             # Keep queued creation delivery behind the navigation transition.
             async with backend.lobby_delivery.locks[message.chat.id]:
-                await backend.create_lobby(telegram_update_claim, tournament_id=selected.id)
+                created = await backend.create_lobby(
+                    telegram_update_claim, tournament_id=selected.id,
+                )
                 updated = await backend.navigation(telegram_update_claim)
             from sitg_bot.bot.handlers.lobby import show_lobby
 
@@ -608,6 +610,12 @@ async def handle_player_menu_action(
                 launch_links,
                 created=True,
             )
+            if created.has_last_game_settings:
+                from sitg_bot.bot.handlers.lobby import last_settings_prompt
+
+                await send_message_model(message, last_settings_prompt(
+                    created.lobby_id, message.from_user.id, localization, locale,
+                ))
             return
         if launch_links is None:
             await send_message_model(

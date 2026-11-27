@@ -130,6 +130,22 @@ Rating is derived only from the snapshotted tournament-type rules, tournament po
 tournament ordering.
 Appeal escalation is derived only from the snapshotted appeal policy.
 
+### Reusing the creator's last game settings
+
+Telegram lobby creation offers Yes/No to load the creator's last assigned game in the
+same tournament and ruleset, after the normal lobby messages. Retained started lobbies
+are the persistent snapshots: their raw settings (including `max`, privacy, and all SI
+parameters) and ordered packet selections survive assignment. New or cancelled lobbies
+never overwrite this history; no additional schema or snapshot write is needed.
+
+`lobbies.settings.restore.v1` is an owner-only, version-checked, idempotent gateway
+mutation. It atomically restores parameters allowed by current tournament policy and
+reselects the prior logical packets using current access and adopted versions. Packets
+no longer accessible are omitted with a warning; insufficient or zero freshness does
+not discard selectable packets or other settings. Readiness is cleared and ordinary
+validation/exposure/start safeguards remain unchanged. Yes edits the prompt to success
+or a bold fresh-theme warning; No deletes it without changing the lobby.
+
 ## Start and recovery
 
 Authoritative start repeats validation under locks, asks the ruleset to prepare a plan,

@@ -611,6 +611,7 @@ class BotBackend:
                 "status": lobby["status"],
                 "launch_reference": reference["value"],
                 "launch_expires_at": reference["expires_at"],
+                "has_last_game_settings": data.get("has_last_game_settings", False),
             }
         )
 
@@ -656,6 +657,7 @@ class BotBackend:
             "start": ActionCode.LOBBY_START,
             "search": ActionCode.LOBBY_SEARCH_START,
             "search_cancel": ActionCode.LOBBY_SEARCH_CANCEL,
+            "restore_settings": ActionCode.LOBBY_SETTINGS_RESTORE,
             "leave": ActionCode.LOBBY_LEAVE,
             "cancel": ActionCode.LOBBY_CANCEL,
             "invite": ActionCode.LOBBY_INVITE,

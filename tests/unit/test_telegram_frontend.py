@@ -837,13 +837,16 @@ async def test_bot_lobby_creation_defers_capacity_to_tournament_unless_explicit(
     assert created.lobby_id == UUID(int=9)
 
 
+@pytest.mark.parametrize("saved", [False, True])
 @pytest.mark.parametrize("queued_first", [False, True])
-async def test_player_lobby_creation_uses_the_selected_tournament(queued_first) -> None:
+async def test_player_lobby_creation_uses_the_selected_tournament(queued_first, saved) -> None:
     from sitg_bot.bot.lobby_delivery import LobbyDelivery
 
     created = SimpleNamespace(
         value="opaque-lobby",
         telegram_payload="lr_opaque-lobby",
+        has_last_game_settings=saved,
+        lobby_id=UUID(int=9),
     )
     lobby_nav = navigation(
         context="lobby",
@@ -874,6 +877,7 @@ async def test_player_lobby_creation_uses_the_selected_tournament(queued_first) 
     )
     claim = SimpleNamespace()
     message.chat = SimpleNamespace(id=42)
+    message.from_user = SimpleNamespace(id=42)
     bot = SimpleNamespace(
         send_message=AsyncMock(side_effect=[SimpleNamespace(message_id=i) for i in (10, 11, 12)]),
         edit_message_text=AsyncMock(), delete_message=AsyncMock(),
@@ -930,6 +934,11 @@ async def test_player_lobby_creation_uses_the_selected_tournament(queued_first) 
     )
 
     backend.create_lobby.assert_awaited_once_with(claim, tournament_id=UUID(int=8))
+    assert message.answer.await_count == int(saved)
+    if saved:
+        assert message.answer.await_args.args[0] == (
+            "Do you want to load settings from your last game?"
+        )
     if queued_task is not None:
         await queued_task
     else:
@@ -2353,6 +2362,47 @@ async def test_lobby_action_without_a_valid_packet_reports_an_error(action) -> N
 
     backend.lobby_action.assert_not_awaited()
     assert "does not contain a valid packet" in message.answer.await_args.args[0]
+
+
+@pytest.mark.parametrize("decision,warning", [("yes", False), ("yes", True), ("no", False)])
+@pytest.mark.parametrize("authorized", [True, False])
+async def test_last_settings_confirmation(decision, warning, authorized):
+    from sitg_bot.bot.handlers.lobby import handle_last_settings_callback, last_settings_prompt
+
+    current = navigation(context="lobby", active_lobby={
+        "id": str(UUID(int=9)), "tournament_id": str(UUID(int=8)),
+        "version": 3, "status": "assembling",
+    })
+    backend = SimpleNamespace(lobby_action=AsyncMock(return_value={
+        "insufficient_fresh_content": warning,
+    }))
+    message = AsyncMock(spec=Message)
+    message.edit_text = AsyncMock()
+    message.delete = AsyncMock()
+    callback = SimpleNamespace(
+        data=f"lobbyload:{decision}:{UUID(int=9).hex}:42",
+        from_user=SimpleNamespace(id=42 if authorized else 43),
+        answer=AsyncMock(), message=message,
+    )
+    await handle_last_settings_callback(
+        callback, backend, SimpleNamespace(), LocalizationService(), "en", current,
+    )
+    if not authorized:
+        backend.lobby_action.assert_not_awaited()
+        message.delete.assert_not_awaited()
+        message.edit_text.assert_not_awaited()
+    elif decision == "no":
+        message.delete.assert_awaited_once()
+        backend.lobby_action.assert_not_awaited()
+    else:
+        assert backend.lobby_action.await_args.kwargs["action"] == "restore_settings"
+        assert backend.lobby_action.await_args.kwargs["expected_version"] == 3
+        text = message.edit_text.await_args.args[0]
+        assert ("<b>" in text) == warning
+        assert "successfully loaded" in text
+    prompt = last_settings_prompt(UUID(int=9), 42, LocalizationService(), "en")
+    assert prompt.text == "Do you want to load settings from your last game?"
+    assert len(prompt.keyboard.rows[0]) == 2
 
 
 @pytest.mark.parametrize("already_selected", [False, True])

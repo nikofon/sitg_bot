@@ -280,6 +280,86 @@ class InvitationMatchmakingService:
             await session.flush()
             return await self._snapshot(session, lobby)
 
+    @staticmethod
+    async def _last_game_lobby(
+        session: AsyncSession, lobby: PregameLobbyRecord,
+    ) -> PregameLobbyRecord | None:
+        # Started lobbies retain the raw settings (including the `max` sentinel)
+        # and ordered packet selection captured at assignment. New/cancelled
+        # lobbies must never replace this user's last game.
+        return await session.scalar(
+            select(PregameLobbyRecord)
+            .join(GameRecord, GameRecord.id == PregameLobbyRecord.game_id)
+            .where(
+                PregameLobbyRecord.creator_player_id == lobby.creator_player_id,
+                PregameLobbyRecord.tournament_id == lobby.tournament_id,
+                PregameLobbyRecord.game_ruleset_version_id == lobby.game_ruleset_version_id,
+                PregameLobbyRecord.status == "started",
+            )
+            .order_by(GameRecord.created_at.desc(), PregameLobbyRecord.id.desc())
+            .limit(1)
+        )
+
+    async def has_last_game_settings(self, lobby_id: UUID, telegram_user_id: int) -> bool:
+        async with self.database.transaction() as session:
+            lobby = await self._locked_lobby(session, lobby_id)
+            await self._require_open(session, lobby)
+            await self._require_creator(session, lobby, telegram_user_id)
+            return await self._last_game_lobby(session, lobby) is not None
+
+    async def restore_last_game_settings(
+        self, lobby_id: UUID, telegram_user_id: int, *, expected_version: int,
+    ) -> dict:
+        async with self.database.transaction() as session:
+            lobby = await self._locked_lobby(session, lobby_id)
+            self._require_version(lobby, expected_version)
+            await self._require_open(session, lobby)
+            await self._require_creator(session, lobby, telegram_user_id)
+            previous = await self._last_game_lobby(session, lobby)
+            if previous is None:
+                raise LookupError("Last game settings not found")
+            context = await self.tournaments.context(session, lobby.tournament_id)
+            # Current policy still applies; restoring is not a way to override
+            # newly locked tournament parameters.
+            allowed = set(context.mutable_parameters) | {"is_private"}
+            changes = {key: value for key, value in previous.settings.items() if key in allowed}
+            raw = {**lobby.settings, **changes}
+            parameters = {key: value for key, value in raw.items() if key != "is_private"}
+            if parameters.get("theme_count") == MAX_THEME_COUNT:
+                del parameters["theme_count"]
+            self.rulesets.get(context.ruleset_key, context.ruleset_version).parameters(parameters)
+            if context.type_key != "classic":
+                maximum = int(raw["maximum_players"])
+                if await self._active_member_count(session, lobby.id) > maximum:
+                    raise ValueError("Maximum players cannot be below the current lobby size")
+                lobby.max_players = maximum
+            lobby.settings = raw
+            lobby.searching = False
+            lobby.search_started_at = None
+            await session.execute(delete(PregameLobbyPacketRecord).where(
+                PregameLobbyPacketRecord.lobby_id == lobby.id,
+            ))
+            unavailable = False
+            for packet in await self._selected_packets(session, previous.id):
+                try:
+                    # Selection checks access and current adopted versions, not
+                    # freshness. Even zero-fresh packets remain selectable; the
+                    # normal validation/start guards continue to reject play.
+                    await self._apply_packet_selection(session, lobby, packet.packet_id)
+                except (LookupError, PermissionError):
+                    unavailable = True
+            await self._clear_readiness(session, lobby.id)
+            await self._event(session, lobby.id, "settings_changed", changes)
+            await self._refresh_validation(session, lobby)
+            self._bump(lobby)
+            await session.flush()
+            snapshot = await self._snapshot(session, lobby)
+            insufficient = unavailable or any(
+                item["code"] == "insufficient_fresh_content"
+                for item in snapshot.validation_violations
+            )
+            return {"lobby": snapshot, "insufficient_fresh_content": insufficient}
+
     async def join(
         self,
         invitation_code: str,

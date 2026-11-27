@@ -151,6 +151,7 @@ class PacketDraftState(FrontendState):
 
 
 class LobbyCreatedState(FrontendState):
+    has_last_game_settings: bool = False
     lobby_id: UUID
     version: int
     tournament_id: UUID

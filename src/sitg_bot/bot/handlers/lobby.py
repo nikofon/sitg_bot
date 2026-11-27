@@ -170,6 +170,56 @@ async def show_lobby(
     )
 
 
+def last_settings_prompt(
+    lobby_id: UUID, actor_id: int, localization: LocalizationService, locale: str,
+) -> MessageModel:
+    return MessageModel(
+        localization.text("lobby.settings.restore_prompt", locale),
+        keyboard=InlineKeyboardModel(rows=(tuple(
+            InlineButtonModel(
+                localization.text(f"button.{decision}", locale),
+                callback_data=f"lobbyload:{decision}:{lobby_id.hex}:{actor_id}",
+            ) for decision in ("yes", "no")
+        ),)),
+    )
+
+
+@router.callback_query(F.data.regexp(r"^lobbyload:(yes|no):[a-f0-9]{32}:[0-9]+$"))
+async def handle_last_settings_callback(
+    callback: CallbackQuery,
+    backend: BotBackend,
+    telegram_update_claim: TelegramUpdateClaim,
+    localization: LocalizationService,
+    locale: str,
+    navigation: NavigationState | None,
+) -> None:
+    await callback.answer()
+    if not isinstance(callback.message, Message):
+        return
+    _, decision, raw_lobby_id, actor_id = callback.data.split(":")
+    lobby_id = UUID(hex=raw_lobby_id)
+    if (
+        callback.from_user.id != int(actor_id)
+        or navigation is None or navigation.active_lobby is None
+        or navigation.active_lobby.id != lobby_id
+    ):
+        return
+    if decision == "no":
+        await callback.message.delete()
+        return
+    result = await backend.lobby_action(
+        telegram_update_claim, lobby_id=lobby_id, action="restore_settings",
+        expected_version=navigation.active_lobby.version,
+    )
+    key = (
+        "lobby.settings.restored_warning" if result["insufficient_fresh_content"]
+        else "lobby.settings.restored"
+    )
+    await callback.message.edit_text(
+        localization.text(key, locale), parse_mode="HTML", reply_markup=None,
+    )
+
+
 async def _lobby_for_start(backend: BotBackend, claim: TelegramUpdateClaim, lobby_id: UUID) -> dict:
     lobby = await backend.lobby_info(claim, lobby_id=lobby_id)
     if not lobby["selected_packets"]:

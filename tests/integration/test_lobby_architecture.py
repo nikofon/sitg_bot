@@ -602,6 +602,72 @@ async def test_packet_editor_can_register_structured_author(database_url: str) -
     await database.close()
 
 
+@pytest.mark.parametrize("theme_total", [2, 3])
+async def test_last_game_settings_restore_retains_insufficient_packets(database_url, theme_total):
+    database = Database(database_url)
+    fixture = await tournament_fixture(database, player_count=2)
+    source = packet()
+    content = replace(source, themes=tuple(
+        replace(source.themes[0], name=f"Theme {index}") for index in range(theme_total)
+    ))
+    packets = PacketAdminService(database)
+    draft = await packets.create_draft(
+        content, source_filename="restore.json", uploader_id=fixture.manager.id,
+        tournament_id=fixture.tournament_id,
+    )
+    stored = await packets.publish(draft, administrator_id=fixture.manager.id)
+    async with database.transaction() as session:
+        assignment = await session.scalar(select(TournamentPacketAssignmentRecord).where(
+            TournamentPacketAssignmentRecord.tournament_id == fixture.tournament_id,
+            TournamentPacketAssignmentRecord.packet_id == stored.logical_id,
+        ))
+        assignment.playable_by_members = True
+        assignment.discoverable_by_members = True
+    matchmaking = InvitationMatchmakingService(database)
+    actor = fixture.inputs[0].telegram_user_id
+    lobby = await matchmaking.create_lobby(fixture.inputs[0], tournament_id=fixture.tournament_id)
+    assert not await matchmaking.has_last_game_settings(lobby.id, actor)
+    await matchmaking.set_settings(lobby.id, actor, {"theme_count": 2, "is_private": True})
+    await matchmaking.select_packet(lobby.id, actor, stored.logical_id)
+    await matchmaking.set_ready(lobby.id, actor)
+    started = await matchmaking.start(lobby.id, actor)
+    games = PersistentGameService(database)
+    await games.join(started.game.id, actor)
+    await games.advance(started.game.id)
+    await games.abandon(started.game.id, reason="test cleanup")
+    next_lobby = await matchmaking.create_lobby(
+        fixture.inputs[0], tournament_id=fixture.tournament_id,
+    )
+    assert await matchmaking.has_last_game_settings(next_lobby.id, actor)
+    with pytest.raises(PermissionError):
+        await matchmaking.restore_last_game_settings(
+            next_lobby.id, fixture.inputs[1].telegram_user_id,
+            expected_version=next_lobby.version,
+        )
+    restored = await matchmaking.restore_last_game_settings(
+        next_lobby.id, actor, expected_version=next_lobby.version,
+    )
+    snapshot = restored["lobby"]
+    assert restored["insufficient_fresh_content"]
+    assert snapshot.settings.to_dict()["theme_count"] == 2
+    assert [item.packet_id for item in snapshot.selected_packets] == [stored.logical_id]
+    assert snapshot.selected_packets[0].fresh_play_unit_count == theme_total - 2
+    async with database.sessions() as session:
+        from sitg_bot.storage.models import PregameLobbyRecord
+
+        row = await session.get(PregameLobbyRecord, next_lobby.id)
+        assert row.settings["is_private"] is True
+    with pytest.raises(StaleWriteError):
+        await matchmaking.restore_last_game_settings(
+            next_lobby.id, actor, expected_version=next_lobby.version,
+        )
+    other = await matchmaking.create_lobby(fixture.inputs[1], tournament_id=fixture.tournament_id)
+    assert not await matchmaking.has_last_game_settings(
+        other.id, fixture.inputs[1].telegram_user_id,
+    )
+    await database.close()
+
+
 async def test_lobby_start_persists_plan_and_universal_exposure_claims(
     database_url: str,
 ) -> None:

@@ -153,7 +153,9 @@ Gameplay uses Telegram messages and controls; there is no game Mini App.
    Rejected actions explain the current restriction, including another player's answer,
    a spent attempt, paused play, or an expired question/appeal. Server rejections cover races.
 4. A wrong answer restores the previous reveal position. Question completion fully reveals
-   the text and sends answer, commentary, and author separately.
+   the text and sends answer, commentary, and author separately. The answer message also
+   lists accepted answers when the displayed question has any, including on reconnect;
+   they are never exposed before that question's answer is revealed.
 5. Results show shared places, score, and points before penalties. Opponent reputation votes
    have independent controls; reports use explicit confirmation and receipts.
    Each player's settled global and, when applicable, tournament rating appears with

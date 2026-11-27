@@ -109,6 +109,7 @@ class ActionCode(StrEnum):
     LOBBY_INFO = "lobbies.info.v1"
     LOBBY_EVENTS = "lobbies.events.v1"
     LOBBY_SETTINGS_UPDATE = "lobbies.settings.update.v1"
+    LOBBY_SETTINGS_RESTORE = "lobbies.settings.restore.v1"
     LOBBY_READY_UPDATE = "lobbies.ready.update.v1"
     LOBBY_ROLE_UPDATE = "lobbies.role.update.v1"
     LOBBY_KICK = "lobbies.kick.v1"
@@ -941,6 +942,7 @@ class LobbySimpleMutationOperation(LobbyVersionedOperation):
         ActionCode.LOBBY_START,
         ActionCode.LOBBY_SEARCH_START,
         ActionCode.LOBBY_SEARCH_CANCEL,
+        ActionCode.LOBBY_SETTINGS_RESTORE,
     ]
 
 

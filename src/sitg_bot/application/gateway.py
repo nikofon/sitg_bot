@@ -514,6 +514,9 @@ ACTION_POLICIES.update(
         ActionCode.LOBBY_SETTINGS_UPDATE: ActionPolicy(
             mutation=True, idempotency_required=True, stale_write_field="expected_version"
         ),
+        ActionCode.LOBBY_SETTINGS_RESTORE: ActionPolicy(
+            mutation=True, idempotency_required=True, stale_write_field="expected_version"
+        ),
         ActionCode.LOBBY_READY_UPDATE: ActionPolicy(
             mutation=True, idempotency_required=True, stale_write_field="expected_version"
         ),
@@ -1377,7 +1380,12 @@ class ApplicationGateway:
             )
             await self.navigation.set_context(telegram_user_id, "lobby")
             reference = await self._lobby_reference(lobby.id, player_id)
-            return {"lobby": lobby, "launch_reference": reference}
+            return {
+                "lobby": lobby, "launch_reference": reference,
+                "has_last_game_settings": await self.matchmaking.has_last_game_settings(
+                    lobby.id, telegram_user_id,
+                ),
+            }
         if isinstance(operation, LobbyLinkOperation):
             await self._require_lobby_member(operation.lobby_id, player_id)
             return await self._lobby_reference(operation.lobby_id, player_id)
@@ -1473,6 +1481,7 @@ class ApplicationGateway:
                 ActionCode.LOBBY_START: self.matchmaking.start,
                 ActionCode.LOBBY_SEARCH_START: self.matchmaking.find_players,
                 ActionCode.LOBBY_SEARCH_CANCEL: self.matchmaking.cancel_search,
+                ActionCode.LOBBY_SETTINGS_RESTORE: self.matchmaking.restore_last_game_settings,
             }
             return await methods[action](
                 operation.lobby_id,

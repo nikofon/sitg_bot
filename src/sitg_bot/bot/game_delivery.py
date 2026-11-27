@@ -338,6 +338,10 @@ class GameDelivery:
                 commentary=params["commentary"],
                 author=params["author"],
             )
+            if params.get("accepted_answers"):
+                text += "\n" + t(
+                    "flow.accepted_answers", answers="; ".join(params["accepted_answers"]),
+                )
             for i, chunk in enumerate(plain_chunks(html.unescape(text))):
                 await self._send(chat, game, messages, key + f":{i}", MessageModel(chunk))
         elif kind == "theme_completed":
@@ -467,6 +471,11 @@ class GameDelivery:
                         commentary=question["commentary"] or "",
                         author=question["author"],
                     )
+                    if question.get("accepted_answers"):
+                        text += "\n" + t(
+                            "flow.accepted_answers",
+                            answers="; ".join(question["accepted_answers"]),
+                        )
                     for i, chunk in enumerate(plain_chunks(html.unescape(text))):
                         await self._send(
                             chat, game, messages, key + f":answer:{i}", MessageModel(chunk)

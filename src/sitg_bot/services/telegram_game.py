@@ -482,6 +482,7 @@ class TelegramGameService:
                         params.update(
                             text=revision.text,
                             answer=revision.answer,
+                            accepted_answers=revision.accepted_answers,
                             commentary=revision.commentary or "",
                             author=await session.scalar(
                                 select(AuthorRecord.display_name).where(
@@ -825,9 +826,11 @@ class TelegramGameService:
         question = asdict(snapshot.question) if snapshot.question else None
         if question:
             question["author"] = None
+            question["accepted_answers"] = []
             if question["revealed_answer"] is not None:
                 current = await session.get(QuestionRoundRecord, snapshot.question.round_id)
                 revision = await session.get(QuestionRevisionRecord, current.question_revision_id)
+                question["accepted_answers"] = revision.accepted_answers
                 question["author"] = (
                     await session.scalar(
                         select(AuthorRecord.display_name).where(

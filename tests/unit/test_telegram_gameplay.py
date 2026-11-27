@@ -411,6 +411,30 @@ async def test_join_updates_existing_prompt_with_waiting_confirmation():
     assert bot.edit_message_text.await_args.kwargs["reply_markup"] is None
 
 
+@pytest.mark.parametrize("accepted", [[], ["Alternative <one>", "A & B"]])
+@pytest.mark.parametrize("reconnect", [False, True])
+async def test_completed_answer_conditionally_displays_escaped_accepted_answers(
+    accepted, reconnect,
+):
+    question = {
+        "round_id": ROUND, "text": "Question", "value": 10,
+        "accepted_buzzer_id": None, "revealed_answer": "Official",
+        "commentary": "Comment", "author": "Author", "accepted_answers": accepted,
+    }
+    bot, protocol, delivery = fixture(view(question=question if reconnect else None))
+    protocol.events = [
+        event(1, "player_reconnected", mine=True) if reconnect else event(
+            1, "question_completed", round_id=ROUND, text="Question", answer="Official",
+            commentary="Comment", author="Author", accepted_answers=accepted,
+        )
+    ]
+    await delivery.sync(42, GAME)
+    text = "\n".join(call.args[1] for call in bot.send_message.await_args_list)
+    assert ("Зачёт:" in text) == bool(accepted)
+    if accepted:
+        assert "Alternative &lt;one&gt;; A &amp; B" in text
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 async def test_buzz_hides_question_wrong_answer_resumes_same_message_and_completion_reveals_it(
     enabled,
