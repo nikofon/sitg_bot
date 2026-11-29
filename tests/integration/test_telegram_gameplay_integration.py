@@ -7,30 +7,41 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from test_lobby_architecture import database_url as database_url
 from test_lobby_architecture import packet as architecture_packet
 from test_lobby_architecture import tournament_fixture
 
 from sitg_bot.application.contracts import ActionCode, GameActOperation
-from sitg_bot.domain.game_deadlines import FINISHED_GAME_CLOSURE_TIMEOUT
+from sitg_bot.domain.game_deadlines import (
+    FINISHED_GAME_CLOSURE_TIMEOUT,
+    PAUSED_GAME_INACTIVITY_TIMEOUT,
+)
 from sitg_bot.domain.packet import Question
 from sitg_bot.services.matchmaking import InvitationMatchmakingService
 from sitg_bot.services.navigation import TelegramNavigationService
 from sitg_bot.services.persistent_game import PersistentGameService
+from sitg_bot.services.reliable_delivery import DurableJobQueue
+from sitg_bot.services.reliable_scheduling import AutomaticJobScheduler
 from sitg_bot.services.telegram_game import TelegramGameService
 from sitg_bot.services.trust import TrustService
 from sitg_bot.storage.database import Database
 from sitg_bot.storage.models import (
     AnswerAttemptRecord,
+    AppealRecord,
+    DurableJobRecord,
     GameEventRecord,
     GameObserverRecord,
     GameRecord,
+    GameResultRecord,
     GameThemeRecord,
     OutboxEventRecord,
     PacketVersionRecord,
+    PlayerExposureClaimRecord,
     PlayerRecord,
+    QuestionRoundRecord,
     RatingLedgerRecord,
+    RulesetRatingLedgerRecord,
     ScoreLedgerRecord,
     SIPlayerQuestionSuspicionMetricRecord,
     TelegramGameViewRecord,
@@ -448,6 +459,7 @@ async def test_appeal_choice_after_several_wrong_answers_then_correct_answer(
             async with database.transaction() as session:
                 game = await session.get(GameRecord, game_id)
                 assert game.paused and game.progression_deadline is None
+                assert datetime.now(UTC) + timedelta(days=6) < game.pause_inactivity_deadline
                 # A previously scheduled progression must not close the choice window.
                 game.progression_deadline = datetime.now(UTC) - timedelta(seconds=1)
             assert not (await PersistentGameService(database).progress_due(game_id)).accepted
@@ -500,6 +512,9 @@ async def test_appeal_choice_after_several_wrong_answers_then_correct_answer(
             )
         result = await service.view(fixture.inputs[0].telegram_user_id, game_id)
         assert result["paused"] == (selection_mode == "paused")
+        async with database.sessions() as session:
+            game = await session.get(GameRecord, game_id)
+            assert (game.pause_inactivity_deadline is not None) == result["paused"]
         if not result["paused"]:
             async with database.sessions() as session:
                 game = await session.get(GameRecord, game_id)
@@ -623,6 +638,163 @@ async def progress_until(database, game_id, player, predicate):
                     setattr(game, field, datetime.now(UTC) - timedelta(seconds=1))
         await games.progress_due(game_id)
     pytest.fail("Game did not reach the requested state")
+
+
+async def test_paused_inactivity_boundary_restart_and_actual_results(database_url):
+    database = Database(database_url)
+    try:
+        assert timedelta(days=7) == PAUSED_GAME_INACTIVITY_TIMEOUT
+        fixture, game_id = await assigned_game(database, 2)
+        service = TelegramGameService(database)
+        first, second = fixture.inputs
+        for player in fixture.inputs:
+            await act(service, player, game_id, "join")
+        view = await progress_until(database, game_id, first, lambda v: "buzz" in v["actions"])
+        round_id = view["question"]["round_id"]
+        await act(service, first, game_id, "buzz", round_id=round_id)
+        await act(service, first, game_id, "answer", round_id=round_id, text="wrong")
+        await act(service, second, game_id, "buzz", round_id=round_id)
+        await act(service, second, game_id, "answer", round_id=round_id, text="answer 10")
+        before_pause = datetime.now(UTC)
+        await act(service, first, game_id, "pause", round_id=round_id)
+        async with database.sessions() as session:
+            game = await session.get(GameRecord, game_id)
+            assert before_pause + timedelta(days=7) <= game.pause_inactivity_deadline
+            assert game.pause_inactivity_deadline <= datetime.now(UTC) + timedelta(days=7)
+        view = await service.view(first.telegram_user_id, game_id)
+        target = next(a for a in view["appeal_targets"]
+                      if a["player_id"] == str(fixture.players[0].id))
+        await act(service, first, game_id, "appeal", round_id=round_id, target_id=target["id"])
+        async with database.sessions() as session:
+            game = await session.get(GameRecord, game_id)
+            deadline = game.pause_inactivity_deadline
+            ledger = list(await session.scalars(select(ScoreLedgerRecord.delta).where(
+                ScoreLedgerRecord.game_id == game_id,
+            )))
+            burnt = set(await session.scalars(select(PlayerExposureClaimRecord.id).where(
+                PlayerExposureClaimRecord.game_id == game_id,
+                PlayerExposureClaimRecord.state == "burnt",
+            )))
+        # A new service and scheduler use the stored clock, not their creation time.
+        restarted = PersistentGameService(database)
+        queue = DurableJobQueue(database)
+        scheduler = AutomaticJobScheduler(database, queue)
+        await scheduler.reconcile()
+        await scheduler.reconcile()
+        async with database.sessions() as session:
+            jobs = list(await session.scalars(select(DurableJobRecord).where(
+                DurableJobRecord.deduplication_key == scheduler._key("game", game_id, deadline),
+            )))
+            assert len(jobs) == 1
+            assert jobs[0].scheduled_at == deadline
+            assert jobs[0].payload["expected_deadline"] == deadline.isoformat()
+        assert not (await restarted.progress_due(
+            game_id, now=deadline - timedelta(microseconds=1),
+        )).accepted
+        # Concurrent/stale deliveries can settle and emit terminal events only once.
+        transitions = await asyncio.gather(
+            restarted.progress_due(game_id, now=deadline),
+            PersistentGameService(database).progress_due(game_id, now=deadline),
+        )
+        assert sum(t.accepted for t in transitions) == 1
+        final = await TelegramGameService(database).view(first.telegram_user_id, game_id)
+        assert final["status"] == "finalized"
+        players = {p["id"]: p for p in final["participants"]}
+        assert players[str(fixture.players[0].id)]["score"] == -10
+        assert players[str(fixture.players[1].id)]["score"] == 10
+        assert players[str(fixture.players[1].id)]["correct_points"] == 10
+        assert players[str(fixture.players[1].id)]["place"] == 1
+        await restarted.settle_pending_ratings()
+        assert not (await restarted.progress_due(game_id, now=deadline)).accepted
+        async with database.sessions() as session:
+            game = await session.get(GameRecord, game_id)
+            assert not game.paused and game.pause_inactivity_deadline is None
+            assert game.abandoned_at is None
+            assert game.progression_deadline is game.answer_deadline is game.buzz_deadline is None
+            assert game.appeal_selection_deadline is game.appeal_selection_player_id is None
+            assert (await session.get(QuestionRoundRecord, round_id)).status == "completed"
+            appeal = await session.scalar(select(AppealRecord).where(
+                AppealRecord.game_id == game_id,
+            ))
+            assert appeal.status == "rejected" and appeal.decision_source == "timeout"
+            assert list(await session.scalars(select(ScoreLedgerRecord.delta).where(
+                ScoreLedgerRecord.game_id == game_id,
+            ))) == ledger
+            assert set(await session.scalars(select(PlayerExposureClaimRecord.id).where(
+                PlayerExposureClaimRecord.game_id == game_id,
+                PlayerExposureClaimRecord.state == "burnt",
+            ))) == burnt
+            for model in (GameResultRecord, RatingLedgerRecord, RulesetRatingLedgerRecord):
+                assert await session.scalar(select(func.count()).select_from(model).where(
+                    model.game_id == game_id,
+                )) == 2
+            assert await session.scalar(select(func.count()).select_from(GameEventRecord).where(
+                GameEventRecord.game_id == game_id,
+                GameEventRecord.kind == "game_inactivity_closed",
+            )) == 1
+        for player in fixture.inputs:
+            delivery = await service.delivery(player.telegram_user_id, game_id)
+            kinds = [e["kind"] for e in delivery["events"]]
+            assert kinds.index("game_inactivity_closed") < kinds.index("game_completed")
+            assert kinds.count("game_completed") == kinds.count("game_finalized") == 1
+            await service.record_delivery(player.telegram_user_id, game_id,
+                                          sequence=delivery["events"][-1]["sequence"])
+            assert (await TelegramGameService(database).delivery(
+                player.telegram_user_id, game_id,
+            ))["events"] == []
+    finally:
+        await database.close()
+
+
+async def test_paused_activity_refresh_resume_and_old_deadline(database_url):
+    database = Database(database_url)
+    try:
+        fixture, game_id = await assigned_game(database, 1)
+        first = fixture.inputs[0]
+        service = TelegramGameService(database)
+        games = PersistentGameService(database)
+        await act(service, first, game_id, "join")
+        view = await progress_until(database, game_id, first, lambda v: "buzz" in v["actions"])
+        round_id = view["question"]["round_id"]
+        await act(service, first, game_id, "buzz", round_id=round_id)
+        await act(service, first, game_id, "answer", round_id=round_id, text="answer 10")
+        await act(service, first, game_id, "pause", round_id=round_id)
+        async with database.transaction() as session:
+            game = await session.get(GameRecord, game_id)
+            old_deadline = game.pause_inactivity_deadline - timedelta(days=1)
+            game.pause_inactivity_deadline = old_deadline
+        await games.recover(game_id)
+        await service.view(first.telegram_user_id, game_id)
+        await service.delivery(first.telegram_user_id, game_id)
+        await games.sync_pause_abandonment_deadlines({game_id: {fixture.players[0].id}})
+        assert not (await games.pause(game_id, first.telegram_user_id)).accepted
+        async with database.sessions() as session:
+            game = await session.get(GameRecord, game_id)
+            assert game.pause_inactivity_deadline == old_deadline
+        before_activity = datetime.now(UTC)
+        await games.request_score(game_id, first.telegram_user_id)
+        async with database.sessions() as session:
+            refreshed = (await session.get(GameRecord, game_id)).pause_inactivity_deadline
+            assert refreshed >= before_activity + timedelta(days=7)
+            assert refreshed > old_deadline
+        assert not (await PersistentGameService(database).progress_due(
+            game_id, now=old_deadline,
+        )).accepted
+        await act(service, first, game_id, "resume", round_id=round_id)
+        async with database.transaction() as session:
+            game = await session.get(GameRecord, game_id)
+            assert game.pause_inactivity_deadline is None
+            # No unrelated progression is due while the old job executes.
+            game.progression_deadline = refreshed + timedelta(days=1)
+        assert not (await games.progress_due(game_id, now=refreshed)).accepted
+        await act(service, first, game_id, "pause", round_id=round_id)
+        async with database.sessions() as session:
+            deadline = (await session.get(GameRecord, game_id)).pause_inactivity_deadline
+            assert deadline >= refreshed
+        await games.resume(game_id, first.telegram_user_id)
+        await progress_until(database, game_id, first, lambda v: v["status"] == "finalized")
+    finally:
+        await database.close()
 
 
 async def test_native_si_join_answer_appeal_pause_finish_and_recovery(database_url):

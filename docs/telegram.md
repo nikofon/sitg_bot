@@ -198,6 +198,13 @@ The notice uses the durable game event stream, including retry/restart deduplica
 Ordinary menu commands do not reopen historical games. Explicit `/reconnect`
 restores an abandoned running game until a later game assignment forfeits that right.
 
+A paused game with no meaningful game activity for seven days completes with its earned
+scores. Delivery sends a localized inactivity-closure notice and the ordinary ending/results
+message through the same ordered event stream and durable message ledger. Resume cancels
+eligibility; merely fetching views, reconnecting or retrying delivery does not extend it.
+See [game execution](game-rulesets.md#paused-game-inactivity-completion) for activity semantics
+and the server-side duration constant. This completion is distinct from finished-view cleanup.
+
 Finished games close themselves `FINISHED_GAME_CLOSURE_TIMEOUT` (12 hours) after the
 terminal status timestamp, through the periodic `game.finished_closure` durable job:
 every view that was never quit is dismissed with the same message cleanup as `/quit`,

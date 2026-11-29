@@ -195,6 +195,7 @@
   "game.notice.game_failed_to_start": "The game did not start: some players did not join. Use /quit to leave.",
   "game.notice.game_cancelled": "The game was cancelled. Use /quit to leave.",
   "game.notice.game_abandoned": "The game was stopped. /results shows the recorded scores.",
+  "game.notice.game_inactivity_closed": "The paused game was closed due to inactivity. The recorded scores count as the final results.",
   "command.game.description": "Open the game",
   "command.join.description": "Join the assigned game",
   "command.reconnect.description": "Reconnect to the game",

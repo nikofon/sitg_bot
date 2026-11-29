@@ -1,7 +1,7 @@
 import asyncio
 import hashlib
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -21,6 +21,7 @@ from sitg_bot.application.contracts import (
 )
 from sitg_bot.application.gateway import ApplicationGateway, ApplicationPrincipal
 from sitg_bot.services.reliable_delivery import DurableJobQueue, TransactionalOutbox
+from sitg_bot.services.telegram_game import TelegramGameService
 from sitg_bot.services.token_requests import (
     TokenPlaintextUnavailable,
     TournamentTokenRequestService,
@@ -30,6 +31,7 @@ from sitg_bot.storage.models import (
     ApplicationRequestAuditRecord,
     Base,
     DurableJobRecord,
+    GameRecord,
     OutboxEventRecord,
     PlatformAdministratorRecord,
     PlayerRecord,
@@ -117,7 +119,7 @@ async def assert_schema(database_url, *, empty=False):
                 assert await connection.scalar(text("SELECT count(*) FROM alembic_version")) == 0
                 return
             assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == (
-                "0021_testers"
+                "0022_paused_game_inactivity"
             )
             types = (
                 await connection.execute(
@@ -148,7 +150,7 @@ def test_chat_library_merge_from_each_branch(baseline_database, start_revision):
             async with engine.connect() as connection:
                 assert (
                     await connection.execute(text("SELECT version_num FROM alembic_version"))
-                ).scalars().all() == ["0021_testers"]
+                ).scalars().all() == ["0022_paused_game_inactivity"]
                 # Both branches' schema changes must be present.
                 await connection.execute(text("SELECT match_id FROM classic_chats LIMIT 0"))
                 await connection.execute(text(
@@ -273,12 +275,48 @@ def test_swiss_migration_refuses_to_discard_existing_swiss_stages(baseline_datab
                 assert view["stages"][0]["players_per_game"] == 4
                 assert len(view["stages"][0]["rounds"]) == 3
                 assert await session.scalar(text("SELECT version_num FROM alembic_version")) == (
-                    "0021_testers"
+                    "0022_paused_game_inactivity"
                 )
         finally:
             await database.close()
 
     asyncio.run(check_retained())
+
+
+async def test_paused_inactivity_upgrade_grants_existing_pauses_a_full_week(baseline_database):
+    from test_telegram_gameplay_integration import act, assigned_game, progress_until
+
+    url, config = baseline_database
+    await asyncio.to_thread(command.upgrade, config, "head")
+    database = Database(url)
+    try:
+        fixture, game_id = await assigned_game(database, 1)
+        service = TelegramGameService(database)
+        player = fixture.inputs[0]
+        await act(service, player, game_id, "join")
+        view = await progress_until(database, game_id, player, lambda v: "buzz" in v["actions"])
+        round_id = view["question"]["round_id"]
+        await act(service, player, game_id, "buzz", round_id=round_id)
+        await act(service, player, game_id, "answer", round_id=round_id, text="answer 10")
+        await act(service, player, game_id, "pause", round_id=round_id)
+        # Simulate a legacy pause; neither its age nor a background timestamp is activity.
+        old = datetime.now(UTC) - timedelta(days=30)
+        async with database.transaction() as session:
+            game = await session.get(GameRecord, game_id)
+            game.paused_at = game.last_activity_at = old
+        await database.close()
+        await asyncio.to_thread(command.downgrade, config, "0021_testers")
+        before = datetime.now(UTC)
+        await asyncio.to_thread(command.upgrade, config, "head")
+        async with database.sessions() as session:
+            game = await session.get(GameRecord, game_id)
+            assert game.status == "active" and game.paused and game.paused_at == old
+            assert before + timedelta(days=7) <= game.pause_inactivity_deadline
+            assert game.pause_inactivity_deadline <= datetime.now(UTC) + timedelta(days=7)
+        await database.close()
+        await assert_schema(url)
+    finally:
+        await database.close()
 
 
 def test_fresh_baseline_schema_seeds_and_round_trip(baseline_database):

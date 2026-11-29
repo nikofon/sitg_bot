@@ -15,6 +15,7 @@ from sitg_bot.services.persistent_game import PersistentGameService
 from sitg_bot.services.telegram_game import TelegramGameService
 from sitg_bot.storage.database import Database
 from sitg_bot.storage.models import (
+    GameRecord,
     OutboxEventRecord,
     PlayerRecord,
     TelegramGameViewRecord,
@@ -46,6 +47,57 @@ async def payloads(database, scope_id, topic="telegram.chat.message"):
                 )
             ).all()
         )
+
+
+@pytest.mark.parametrize("whisper", [False, True])
+async def test_paused_game_chat_refreshes_only_on_new_accepted_send(database_url, whisper):
+    database = Database(database_url)
+    try:
+        fixture, game_id = await assigned_game(database, 2)
+        games = TelegramGameService(database)
+        sender = fixture.inputs[0]
+        for player in fixture.inputs:
+            await act(games, player, game_id, "join")
+        view = await progress_until(database, game_id, sender, lambda v: "buzz" in v["actions"])
+        round_id = view["question"]["round_id"]
+        await act(games, sender, game_id, "buzz", round_id=round_id)
+        await act(games, sender, game_id, "answer", round_id=round_id, text="answer 10")
+        await act(games, sender, game_id, "pause", round_id=round_id)
+        old_deadline = datetime.now(UTC) + timedelta(days=1)
+        async with database.transaction() as session:
+            game = await session.get(GameRecord, game_id)
+            game.pause_inactivity_deadline = old_deadline
+        service = ParticipantChatService(database)
+        # Recipient lookup, rejected targets and later delivery are not game activity.
+        await service.members(sender.telegram_user_id, operation("game", game_id))
+        with pytest.raises(ValueError):
+            await service.send(
+                sender.telegram_user_id, operation("game", game_id, target="missing"),
+            )
+        async with database.sessions() as session:
+            game = await session.get(GameRecord, game_id)
+            assert game.pause_inactivity_deadline == old_deadline
+        before = datetime.now(UTC)
+        send = operation("game", game_id,
+                         target=str(fixture.players[1].id) if whisper else None)
+        assert await service.send(sender.telegram_user_id, send) == {"recipients": 1}
+        async with database.sessions() as session:
+            deadline = (await session.get(GameRecord, game_id)).pause_inactivity_deadline
+            assert before + timedelta(days=7) <= deadline
+            assert deadline <= datetime.now(UTC) + timedelta(days=7)
+        queued = await payloads(database, game_id)
+        assert not (await service.delivery(queued[-1]))["skip"]
+        await ParticipantChatService(database).send(sender.telegram_user_id, send)
+        async with database.sessions() as session:
+            game = await session.get(GameRecord, game_id)
+            assert game.pause_inactivity_deadline == deadline
+        assert not (await PersistentGameService(database).progress_due(
+            game_id, now=old_deadline,
+        )).accepted
+        await act(games, sender, game_id, "resume", round_id=round_id)
+        await progress_until(database, game_id, sender, lambda v: v["status"] == "finalized")
+    finally:
+        await database.close()
 
 
 async def test_lobby_broadcast_observer_whisper_and_membership_revalidation(database_url):

@@ -590,6 +590,30 @@ async def test_reveal_coalesces_only_before_boundaries_and_restart_reuses_questi
     assert bot.send_message.await_count == 2
 
 
+@pytest.mark.parametrize("locale", ["en", "ru"])
+async def test_inactivity_notice_then_normal_results_survive_delivery_restart(locale):
+    snapshot = view(locale=locale, status="finalized", phase="finished", actions=[])
+    snapshot["participants"][0]["score"] = -10
+    snapshot["participants"][0]["place"] = 3
+    bot, protocol, delivery = fixture(snapshot)
+    protocol.events = [
+        event(1, "game_inactivity_closed"),
+        event(2, "game_completed"),
+        event(3, "game_finalized"),
+    ]
+    await delivery.sync(42, GAME)
+    texts = [call.args[1] for call in bot.send_message.await_args_list]
+    assert texts[0] == LocalizationService().text("game.notice.game_inactivity_closed", locale)
+    assert texts[1] == score_text(snapshot, LocalizationService(), locale, final=True)
+    assert "-10" in texts[1]
+    assert "results" in protocol.messages
+    count = bot.send_message.await_count
+    edits = bot.edit_message_text.await_count
+    await GameDelivery(bot, LocalizationService(), protocol, None).sync(42, GAME)
+    assert bot.send_message.await_count == count
+    assert bot.edit_message_text.await_count == edits
+
+
 async def test_final_results_have_no_inline_controls_and_each_opponent_gets_a_rating_message():
     bot, protocol, delivery = fixture(view(status="finalized"))
     protocol.events = [event(1, "game_completed"), event(2, "game_finalized")]

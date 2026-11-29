@@ -12,6 +12,7 @@ from sitg_bot.domain.appeals import AppealPolicy
 from sitg_bot.domain.game_deadlines import (
     INITIAL_PLAYER_JOIN_TIMEOUT,
     PAUSED_GAME_ABANDONMENT_TIMEOUT,
+    PAUSED_GAME_INACTIVITY_TIMEOUT,
     REMAINING_PLAYERS_JOIN_TIMEOUT,
 )
 from sitg_bot.domain.game_rulesets import (
@@ -1498,6 +1499,7 @@ class PersistentGameService:
                 events = await self._escalate_appeal(session, game, appeal, commentary="")
                 accepted = False
             else:
+                self._refresh_pause_inactivity(game)
                 events = await self._escalate_appeal(session, game, appeal, commentary=normalized)
                 accepted = True
             self._bump(game)
@@ -1732,11 +1734,11 @@ class PersistentGameService:
             await session.flush()
             return Transition(True, tuple(events), await self._snapshot(session, game))
 
-    async def progress_due(self, game_id: UUID) -> Transition:
-        """Apply one due automatic transition without a persistent step-6 job."""
+    async def progress_due(self, game_id: UUID, *, now: datetime | None = None) -> Transition:
+        """Recheck persisted deadlines under the game lock (also for stale/retried jobs)."""
         async with self.database.transaction() as session:
             game = await self._locked_game(session, game_id)
-            now = datetime.now(UTC)
+            now = now or datetime.now(UTC)
             if (
                 game.status == "lobby"
                 and game.join_deadline is not None
@@ -1757,6 +1759,15 @@ class PersistentGameService:
             ):
                 events = await self._finish_abandoned_game(
                     session, game, reason="pause_inactivity_timeout"
+                )
+            elif (
+                game.status == "active"
+                and game.paused
+                and game.pause_inactivity_deadline is not None
+                and now >= game.pause_inactivity_deadline
+            ):
+                events = await self._finish_early_game(
+                    session, game, reason="paused_game_inactivity_timeout", abandoned=False,
                 )
             elif game.status != "active" or game.paused:
                 return Transition(False, (), await self._snapshot(session, game))
@@ -1816,7 +1827,10 @@ class PersistentGameService:
                                 and_(
                                     GameRecord.status == "active",
                                     GameRecord.paused.is_(True),
-                                    GameRecord.pause_abandonment_deadline <= now,
+                                    or_(
+                                        GameRecord.pause_abandonment_deadline <= now,
+                                        GameRecord.pause_inactivity_deadline <= now,
+                                    ),
                                 ),
                                 and_(
                                     GameRecord.status == "active",
@@ -1976,7 +1990,19 @@ class PersistentGameService:
         *,
         reason: str,
     ) -> list[dict[str, Any]]:
+        return await self._finish_early_game(session, game, reason=reason, abandoned=True)
+
+    async def _finish_early_game(
+        self,
+        session: AsyncSession,
+        game: GameRecord,
+        *,
+        reason: str,
+        abandoned: bool,
+    ) -> list[dict[str, Any]]:
+        """Complete from earned facts using the existing early-termination settlement path."""
         now = datetime.now(UTC)
+        source = "game_abandonment" if abandoned else "timeout"
         events: list[dict[str, Any]] = []
         unresolved_appeals = (
             await session.execute(
@@ -1990,7 +2016,7 @@ class PersistentGameService:
         ).scalars()
         for appeal in unresolved_appeals:
             appeal.status = "rejected"
-            appeal.decision_source = "game_abandonment"
+            appeal.decision_source = source
             appeal.resolved_at = now
             events.append(
                 await self._event(
@@ -2000,11 +2026,13 @@ class PersistentGameService:
                     {
                         "appeal_id": str(appeal.id),
                         "approved": False,
-                        "source": "game_abandonment",
+                        "source": source,
                     },
                 )
             )
-        game.abandoned_at = now
+        if abandoned:
+            game.abandoned_at = now
+        self._clear_appeal_selection(game)
         game.paused = False
         game.paused_at = None
         game.pause_abandonment_deadline = None
@@ -2029,7 +2057,7 @@ class PersistentGameService:
             await self._event(
                 session,
                 game.id,
-                "game_abandoned",
+                "game_abandoned" if abandoned else "game_inactivity_closed",
                 {
                     "reason": reason,
                     "claims_remain_burnt": True,
@@ -3086,6 +3114,7 @@ class PersistentGameService:
         game.status = "completed"
         game.phase = "finished"
         game.completed_at = now
+        game.pause_inactivity_deadline = None
         game.join_deadline = None
         game.pause_abandonment_deadline = None
         participants = list(
@@ -4112,6 +4141,22 @@ class PersistentGameService:
     async def _event(
         session: AsyncSession, game_id: UUID, kind: str, payload: dict[str, Any]
     ) -> dict[str, Any]:
+        # Only accepted participant/manager actions refresh a pause. In particular,
+        # lifecycle ticks, connection/presence changes and projections are not activity.
+        if (
+            kind in {
+                "game_paused", "player_abandoned", "appeal_selection_started",
+                "appeal_voting_started", "appeal_vote_cast", "appeal_commentary_requested",
+            }
+            or (kind == "scoreboard" and payload.get("reason") == "player_requested")
+            or (
+                kind == "appeal_resolved"
+                and payload.get("source") in {"manager", "player_declined"}
+            )
+        ):
+            game = await session.get(GameRecord, game_id)
+            if game is not None:
+                PersistentGameService._refresh_pause_inactivity(game)
         if kind in {"question_token_revealed", "player_buzzed", "answer_judged"}:
             game = await session.get(GameRecord, game_id)
             if game is not None and game.current_round_id is not None:
@@ -4159,7 +4204,15 @@ class PersistentGameService:
         return value
 
     @staticmethod
+    def _refresh_pause_inactivity(game: GameRecord) -> None:
+        """Called only for accepted activity while holding the game row lock."""
+        if game.status == "active" and game.paused:
+            game.pause_inactivity_deadline = datetime.now(UTC) + PAUSED_GAME_INACTIVITY_TIMEOUT
+
+    @staticmethod
     def _bump(game: GameRecord) -> None:
+        if game.status != "active" or not game.paused:
+            game.pause_inactivity_deadline = None
         game.version += 1
         game.last_activity_at = datetime.now(UTC)
 

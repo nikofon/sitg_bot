@@ -427,7 +427,9 @@ class GameDelivery:
                 edit=True,
                 markup=ReplyKeyboardRemove(),
             )
-        elif kind in {"game_cancelled", "game_abandoned", "game_failed_to_start"}:
+        elif kind in {
+            "game_cancelled", "game_abandoned", "game_failed_to_start", "game_inactivity_closed",
+        }:
             await self._send(
                 chat,
                 game,

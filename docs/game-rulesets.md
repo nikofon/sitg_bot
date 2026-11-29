@@ -43,6 +43,31 @@ after disclosure preserves earned facts and permanent exposure. A game also term
 no active or reconnectable players and no active observers remain; temporary abandonment alone
 does not meet that condition. See [data rules](data-rules.md) for exact join/pause deadlines.
 
+### Paused-game inactivity completion
+
+An active game left paused for seven days without meaningful game activity completes
+normally with the scores actually earned. The persisted `pause_inactivity_deadline` starts
+a full window on every actual manual or appeal pause. Accepted appeal selection, voting,
+escalation choices/commentary and manager decisions, explicit participant score requests,
+player departures, and new accepted in-game chat/whispers (including media and observers)
+refresh it while paused. Rejected/duplicate actions, repeated pause requests, background
+ticks, presence/reconnect, projection reads and delivery retries do not refresh it.
+Resume invalidates it; a later pause starts a new full window.
+
+The existing durable deadline scheduler rechecks active/paused state and the current deadline
+under the game lock. Closure rejects unresolved appeals without score corrections, clears
+selection/timer obligations, releases only reserved exposure, and runs normal completion,
+ranking and rating settlement. Completed question history and burnt exposure remain intact;
+there is no inactivity penalty or abandonment status. Participants receive a localized
+inactivity notice followed by the usual results (including deferred rating updates).
+
+Like the existing join and finished-game timeouts, the duration is a server-side constant:
+`PAUSED_GAME_INACTIVITY_TIMEOUT` in `domain/game_deadlines.py` (default seven days).
+Changing it affects new/refreshed windows, not deadlines already persisted. Migration
+`0022_paused_game_inactivity` conservatively gives already-paused active games a full week
+from migration time, because historic `last_activity_at` includes background work. This is
+independent of the existing five-minute disconnected-player pause abandonment rule.
+
 ## Common game-host contract
 
 The implemented boundary combines a ruleset contract with a same-version content adapter. It

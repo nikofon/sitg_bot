@@ -122,9 +122,10 @@ class AutomaticJobScheduler:
         candidates = (
             game.join_deadline,
             game.pause_abandonment_deadline,
-            game.progression_deadline,
-            game.answer_deadline,
-            game.buzz_deadline,
+            game.pause_inactivity_deadline if game.paused else None,
+            game.progression_deadline if not game.paused else None,
+            game.answer_deadline if not game.paused else None,
+            game.buzz_deadline if not game.paused else None,
         )
         return min((value for value in candidates if value is not None), default=None)
 

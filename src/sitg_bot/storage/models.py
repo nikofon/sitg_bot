@@ -1316,6 +1316,7 @@ class GameRecord(Base, TimestampMixin):
     question_token_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     paused: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pause_inactivity_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     appeal_selection_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     appeal_selection_player_id: Mapped[UUID | None] = mapped_column(ForeignKey("players.id"))
     appeal_selection_was_paused: Mapped[bool] = mapped_column(
@@ -1350,6 +1351,9 @@ class GameRecord(Base, TimestampMixin):
             "completed_at",
         ),
         Index("ix_games_join_deadline", "status", "join_deadline"),
+        Index(
+            "ix_games_pause_inactivity_deadline", "status", "paused", "pause_inactivity_deadline"
+        ),
         Index(
             "ix_games_pause_abandonment_deadline",
             "status",

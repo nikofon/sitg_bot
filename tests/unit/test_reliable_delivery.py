@@ -45,6 +45,8 @@ def test_scheduler_selects_the_earliest_authoritative_deadline() -> None:
     game = SimpleNamespace(
         join_deadline=now + timedelta(minutes=5),
         pause_abandonment_deadline=None,
+        paused=False,
+        pause_inactivity_deadline=now + timedelta(days=7),
         progression_deadline=now + timedelta(seconds=2),
         answer_deadline=None,
         buzz_deadline=now + timedelta(seconds=10),
@@ -59,6 +61,13 @@ def test_scheduler_selects_the_earliest_authoritative_deadline() -> None:
 
     assert AutomaticJobScheduler._game_deadline(game) == now + timedelta(seconds=2)
     assert AutomaticJobScheduler._appeal_deadline(appeal) == now + timedelta(minutes=1)
+    game.progression_deadline = game.buzz_deadline = game.join_deadline = None
+    assert AutomaticJobScheduler._game_deadline(game) is None
+    game.paused = True
+    game.progression_deadline = now - timedelta(seconds=1)
+    assert AutomaticJobScheduler._game_deadline(game) == now + timedelta(days=7)
+    game.pause_abandonment_deadline = now + timedelta(minutes=5)
+    assert AutomaticJobScheduler._game_deadline(game) == now + timedelta(minutes=5)
 
 
 def test_server_adapter_authentication_is_explicit_and_channel_bound() -> None:

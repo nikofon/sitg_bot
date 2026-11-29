@@ -136,6 +136,10 @@ class ParticipantChatService:
                     raise ValueError("Choose one current participant by unique nickname or ID")
             if operation.scope == "game":
                 cursor = await TelegramGameService._cursor(session, operation.scope_id, sender.id)
+                if f"input:{operation.message_id}" not in (cursor.messages or {}):
+                    # _members already holds the game lock; delivery/retries never touch this clock.
+                    game = await session.get(GameRecord, operation.scope_id)
+                    PersistentGameService._refresh_pause_inactivity(game)
                 cursor.messages = {
                     **(cursor.messages or {}),
                     f"input:{operation.message_id}": {"ids": [operation.message_id]},

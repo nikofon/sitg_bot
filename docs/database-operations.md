@@ -60,6 +60,11 @@ chain require an intentional reset; stamping them with this revision is unsuppor
 Subsequent schema changes require new ordered migrations.
 
 Run `alembic upgrade head` against the server database before restarting after an update.
+Revision `0022_paused_game_inactivity` adds the persisted paused inactivity deadline and its
+index. Apply it before deploying the server change. Already-paused active games receive a
+full seven-day window from migration time; no existing game is immediately expired from
+historic activity timestamps. New and refreshed windows use the server-side
+`PAUSED_GAME_INACTIVITY_TIMEOUT` constant; see [game execution](game-rulesets.md#paused-game-inactivity-completion).
 Revision `0021_testers` adds separate private tester identities, audited player-link requests
 and approvals, ordered packet-version membership, and persisted draft tester bindings.
 Existing packets have no testers; the migration does not change author identities or statistics.

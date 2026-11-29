@@ -195,6 +195,7 @@
   "game.notice.game_failed_to_start": "Игра не началась: не все игроки присоединились. Используйте /quit чтобы покинуть игру.",
   "game.notice.game_cancelled": "Игра отменена. Используйте /quit чтобы покинуть игру.",
   "game.notice.game_abandoned": "Игра прекращена. Зафиксированный счёт: /results.",
+  "game.notice.game_inactivity_closed": "Игра на паузе завершена из-за отсутствия активности. Зафиксированный счёт засчитан как итоговый результат.",
   "command.game.description": "Открыть игру",
   "command.join.description": "Присоединиться к игре",
   "command.reconnect.description": "Вернуться в игру",

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -13,6 +13,49 @@ from sitg_bot.domain.packet import Question
 from sitg_bot.services.persistent_game import PersistentGameService
 from sitg_bot.services.reliable_delivery import TransactionalOutbox
 from sitg_bot.storage.models import PacketQuestionRecord
+
+
+@pytest.mark.parametrize(("kind", "payload", "refresh"), [
+    ("game_paused", {}, True),
+    ("appeal_selection_started", {}, True),
+    ("appeal_voting_started", {}, True),
+    ("appeal_vote_cast", {}, True),
+    ("appeal_commentary_requested", {}, True),
+    ("appeal_resolved", {"source": "player_declined"}, True),
+    ("appeal_resolved", {"source": "manager"}, True),
+    ("player_abandoned", {}, True),
+    ("scoreboard", {"reason": "player_requested"}, True),
+    ("scoreboard", {"reason": "theme_completed"}, False),
+    ("appeal_resolved", {"source": "timeout"}, False),
+    ("appeal_escalated", {}, False),  # Includes automatic commentary expiry.
+    ("appeal_selection_expired", {}, False),
+    ("player_reconnected", {}, False),
+    ("pause_abandonment_deadline_cancelled", {}, False),
+])
+async def test_only_meaningful_paused_game_events_refresh_inactivity(
+    monkeypatch, kind, payload, refresh,
+):
+    before = datetime.now(UTC)
+    old = before + timedelta(days=1)
+    game = SimpleNamespace(status="active", paused=True, pause_inactivity_deadline=old)
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=game), scalar=AsyncMock(return_value=0), add=Mock(),
+    )
+    monkeypatch.setattr(TransactionalOutbox, "enqueue_game_event", AsyncMock())
+    await PersistentGameService._event(session, uuid4(), kind, payload)
+    if refresh:
+        assert before + timedelta(days=7) <= game.pause_inactivity_deadline
+        assert game.pause_inactivity_deadline <= datetime.now(UTC) + timedelta(days=7)
+    else:
+        assert game.pause_inactivity_deadline == old
+    # Routine version/projection work must not refresh the paused clock.
+    deadline = game.pause_inactivity_deadline
+    game.version = 1
+    PersistentGameService._bump(game)
+    assert game.pause_inactivity_deadline == deadline
+    game.paused = False
+    PersistentGameService._bump(game)
+    assert game.pause_inactivity_deadline is None
 
 
 @pytest.mark.parametrize("token_index,fully_announced", [(1, False), (2, True)])
