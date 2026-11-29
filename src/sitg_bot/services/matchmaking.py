@@ -342,12 +342,22 @@ class InvitationMatchmakingService:
             unavailable = False
             for packet in await self._selected_packets(session, previous.id):
                 try:
-                    # Selection checks access and current adopted versions, not
-                    # freshness. Even zero-fresh packets remain selectable; the
-                    # normal validation/start guards continue to reject play.
+                    # Resolve access and current adopted versions before filtering
+                    # out exhausted packets from this restored selection.
                     await self._apply_packet_selection(session, lobby, packet.packet_id)
                 except (LookupError, PermissionError):
                     unavailable = True
+            selected = await self._selected_packets(session, lobby.id)
+            members = await self._active_members(session, lobby.id, lock=False)
+            fresh_versions = {
+                unit.packet_version_id
+                for unit in await self._available_play_units(session, selected, members, context)
+            }
+            for packet in selected:
+                if packet.packet_version_id not in fresh_versions:
+                    await session.delete(packet)
+                    unavailable = True
+            await session.flush()
             await self._clear_readiness(session, lobby.id)
             await self._event(session, lobby.id, "settings_changed", changes)
             await self._refresh_validation(session, lobby)

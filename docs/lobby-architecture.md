@@ -141,8 +141,9 @@ never overwrite this history; no additional schema or snapshot write is needed.
 `lobbies.settings.restore.v1` is an owner-only, version-checked, idempotent gateway
 mutation. It atomically restores parameters allowed by current tournament policy and
 reselects the prior logical packets using current access and adopted versions. Packets
-no longer accessible are omitted with a warning; insufficient or zero freshness does
-not discard selectable packets or other settings. Readiness is cleared and ordinary
+no longer accessible or with zero fresh themes are omitted with a warning. Packets
+with any fresh themes remain selected even if insufficient for the configured game;
+other eligible settings are still restored. Readiness is cleared and ordinary
 validation/exposure/start safeguards remain unchanged. Yes edits the prompt to success
 or a bold fresh-theme warning; No deletes it without changing the lobby.
 

@@ -603,7 +603,7 @@ async def test_packet_editor_can_register_structured_author(database_url: str) -
 
 
 @pytest.mark.parametrize("theme_total", [2, 3])
-async def test_last_game_settings_restore_retains_insufficient_packets(database_url, theme_total):
+async def test_last_game_settings_restore_filters_exhausted_packets(database_url, theme_total):
     database = Database(database_url)
     fixture = await tournament_fixture(database, player_count=2)
     source = packet()
@@ -650,8 +650,11 @@ async def test_last_game_settings_restore_retains_insufficient_packets(database_
     snapshot = restored["lobby"]
     assert restored["insufficient_fresh_content"]
     assert snapshot.settings.to_dict()["theme_count"] == 2
-    assert [item.packet_id for item in snapshot.selected_packets] == [stored.logical_id]
-    assert snapshot.selected_packets[0].fresh_play_unit_count == theme_total - 2
+    if theme_total == 2:
+        assert snapshot.selected_packets == ()
+    else:
+        assert [item.packet_id for item in snapshot.selected_packets] == [stored.logical_id]
+        assert snapshot.selected_packets[0].fresh_play_unit_count == 1
     async with database.sessions() as session:
         from sitg_bot.storage.models import PregameLobbyRecord
 
