@@ -923,7 +923,7 @@ class AnalysisService:
                 result = validate_fact_candidates(
                     result,
                     allowed_question_revision_ids=chunk.question_revision_ids,
-                    max_output_facts=self.settings.max_output_facts - len(partial),
+                    max_output_facts=self.settings.max_output_facts,
                     allowed_tag_names=descriptor.get("tag_names", []),
                 )
                 partial.extend(
@@ -1012,7 +1012,7 @@ class AnalysisService:
             validated = validate_fact_candidates(
                 candidates,
                 allowed_question_revision_ids=allowed,
-                max_output_facts=self.settings.max_output_facts,
+                max_output_facts=None,  # Each response was bounded before checkpointing.
                 allowed_tag_names=descriptor.get("tag_names", []),
             )
             references = {

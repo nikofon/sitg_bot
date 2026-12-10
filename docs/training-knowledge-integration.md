@@ -45,7 +45,9 @@ remain a subsequent UI batch; plain import never requires or calls AI.
   community, rather than quiz specialists. Packet language takes precedence;
   otherwise use trainee locale. Manual facts use their owner's locale.
 - Analysis accepts at most 16 chunks of 12,000 characters, never splitting
-  questions, and at most 200 extracted facts. Calls have a 120-second deadline.
+  questions, and at most 200 extracted facts per provider response. Packet aggregates
+  and provider-free cache reuse have no separate fact-count ceiling; cached transformations
+  still obey the per-response bound. Calls have a 120-second deadline.
   A separate worker uses an hour-long job lease. Gameplay workers claim only
   their registered kinds.
 - Completed request/status records are pruned after 30 days; old cached AI results

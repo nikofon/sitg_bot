@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -8,12 +9,15 @@ import pytest
 from sitg_bot.services.analysis_cache import candidate_payload, run_cached_dissection
 from sitg_bot.services.analysis_jobs import AnalysisService
 from sitg_bot.services.training_ai import (
+    ANALYSIS_DISSECTION,
     AnalysisValidationError,
     CachedFactsDecision,
     FactCandidate,
     FakeAnalysisProvider,
     ProviderSettings,
+    QuestionText,
     fact_candidate_id,
+    packet_chunks,
 )
 
 
@@ -68,6 +72,111 @@ class RoutingHarness:
 
     async def run(self, commentary=""):
         return await run_cached_dissection(self, uuid4(), uuid4(), commentary, self.descriptor)
+
+
+@pytest.mark.parametrize("resume, response_bound", [(False, 200), (True, 200), (False, 20)])
+async def test_packet_scan_accepts_250_facts_without_loss(monkeypatch, resume, response_bound):
+    harness = RoutingHarness(monkeypatch, tags=())
+    harness.settings = replace(harness.settings, max_output_facts=response_bound)
+    questions = tuple(
+        QuestionText(uuid4(), "Question " + "x" * 400, ("https://a.test/1",))
+        for _ in range(250)
+    )
+    harness.provider.fact_response = lambda request: tuple(FactCandidate(
+        fact_candidate_id(q.question_revision_id, "Known", "Cached fact", q.reference_urls),
+        "Known", "Cached fact", q.reference_urls, q.question_revision_id,
+    ) for chunk in request.chunks for q in chunk.questions)
+    descriptor = {
+        "private": True,
+        "question_revision_ids": [str(question.question_revision_id) for question in questions],
+        "language": "en",
+        "tag_names": [],
+    }
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=harness.artifact), scalar=AsyncMock(return_value=1),
+    )
+    database = SimpleNamespace(transaction=MagicMock())
+    database.transaction.return_value.__aenter__.return_value = session
+    service = AnalysisService(
+        database, object(), harness.provider, harness.settings,
+        source_loader=SimpleNamespace(load_question_texts=AsyncMock(return_value=questions)),
+    )
+    service._write_checkpoint = AsyncMock(side_effect=harness._write_checkpoint)
+    service._write_terminal = AsyncMock(side_effect=harness._write_terminal)
+    artifact_id, lease_token = uuid4(), uuid4()
+    if resume:
+        # Recover an already validated aggregate, including totals over 200.
+        harness.artifact.checkpoint = {
+            "chunks_done": len(packet_chunks(
+                questions, max_chunk_characters=harness.settings.max_chunk_characters,
+            )),
+            "partial": [candidate_payload(FactCandidate(
+                fact_candidate_id(q.question_revision_id, "Known", "Cached fact", ()),
+                "Known", "Cached fact", (), q.question_revision_id,
+            )) for q in questions],
+        }
+    if response_bound == 20:
+        with pytest.raises(AnalysisValidationError, match="output bound"):
+            await service._run_packet_scan(
+                artifact_id, lease_token, ANALYSIS_DISSECTION, "", descriptor, uuid4(),
+            )
+        assert harness.terminal is None
+        return
+    await service._run_packet_scan(
+        artifact_id, lease_token, ANALYSIS_DISSECTION, "", descriptor, uuid4(),
+    )
+    assert harness.terminal["status"] == "succeeded"
+    result = harness.terminal["payload"]["candidates"]
+    assert len(result) == len({item["candidate_id"] for item in result}) == 250
+    assert [item["question_revision_id"] for item in result] == descriptor["question_revision_ids"]
+    if not resume:
+        assert 1 < len(harness.provider.extract_calls) <= 16
+        assert all(len(call.chunks) == 1 for call in harness.provider.extract_calls)
+        partial = service._write_checkpoint.await_args_list[-1].args[2]["partial"]
+        assert result == partial
+    else:
+        assert not harness.provider.extract_calls
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"candidate_id": "invalid"}, "deterministic"),
+    ({"links": ("ftp://host/file",)}, "http"),
+    ({"title": "x" * 201}, "length"),
+    ({"question_revision_id": uuid4()}, "unknown question"),
+    ({"tags": ("unrequested",)}, "tags"),
+])
+async def test_packet_finalization_still_rejects_invalid_candidates(monkeypatch, change, message):
+    harness = RoutingHarness(monkeypatch)
+    service = AnalysisService(object(), object(), harness.provider, harness.settings)
+    service._write_terminal = AsyncMock()
+    with pytest.raises(AnalysisValidationError, match=message):
+        await service._finalize_packet_scan(
+            uuid4(), uuid4(), ANALYSIS_DISSECTION,
+            (QuestionText(harness.question_id, "Question"),),
+            [candidate_payload(replace(harness.candidate, **change))], harness.descriptor,
+        )
+    service._write_terminal.assert_not_awaited()
+
+
+@pytest.mark.parametrize("transform", [False, True])
+async def test_bare_cache_reuses_250_facts_without_provider_calls(monkeypatch, transform):
+    harness = RoutingHarness(monkeypatch)
+    harness.payload["candidates"] = [candidate_payload(replace(
+        harness.candidate, title=f"Fact {index}",
+        candidate_id=fact_candidate_id(harness.question_id, f"Fact {index}", "Cached fact", ()),
+    )) for index in range(250)]
+    if transform:
+        harness.descriptor["tag_names"] = ["history", "art"]
+        with pytest.raises(AnalysisValidationError, match="output bound"):
+            await harness.run()
+        assert len(harness.provider.transform_calls) == 1
+        assert harness.terminal is None
+        return
+    assert await harness.run()
+    assert harness.terminal["payload"]["candidates"] == harness.payload["candidates"]
+    assert not harness.provider.extract_calls
+    assert not harness.provider.transform_calls
+    assert not harness.provider.decision_calls
 
 
 async def test_compatible_bare_facts_make_zero_calls_and_subset_tags(monkeypatch):

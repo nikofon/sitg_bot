@@ -31,6 +31,7 @@ from sitg_bot.services.training_ai import (
 )
 from sitg_bot.services.training_provider import (
     RESPONSES_ENDPOINTS,
+    ExtractedFacts,
     analysis_provider_from_settings,
 )
 
@@ -112,6 +113,16 @@ def test_admin_health_projection_has_honest_unknown_stale_and_unconfigured_state
     assert "fixture-private" not in str(result)
     service.settings = ProviderSettings("openai", "unconfigured")
     assert service._health_projection(now)["state"] == "unconfigured"
+
+
+def test_extracted_facts_retains_200_candidate_response_schema_bound():
+    fact = {
+        "title": "Fact", "description": "Description", "links": [], "tags": [],
+        "question_revision_id": str(uuid4()),
+    }
+    assert len(ExtractedFacts.model_validate({"candidates": [fact] * 200}).candidates) == 200
+    with pytest.raises(ValidationError, match="at most 200"):
+        ExtractedFacts.model_validate({"candidates": [fact] * 201})
 
 
 async def test_provider_uses_strict_private_structured_requests(provider, provider_name):

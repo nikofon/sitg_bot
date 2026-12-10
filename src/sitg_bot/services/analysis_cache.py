@@ -104,7 +104,7 @@ async def run_cached_dissection(service, artifact_id, lease_token, instructions,
         allowed_question_revision_ids={
             UUID(value) for value in descriptor["question_revision_ids"]
         },
-        max_output_facts=service.settings.max_output_facts,
+        max_output_facts=None,  # Cached packet aggregates can span multiple responses.
         allowed_tag_names=checkpoint["base"]["tag_coverage"],
     )
     tags = tuple(descriptor.get("tag_names", []))
@@ -129,7 +129,8 @@ async def run_cached_dissection(service, artifact_id, lease_token, instructions,
         checkpoint["cache_route"] = "cached"
         await service._write_checkpoint(artifact_id, lease_token, checkpoint)
     if "transformed" not in checkpoint:
-        if not instructions and not request.new_tag_names:
+        reuse_only = not instructions and not request.new_tag_names
+        if reuse_only:
             transformed = tuple(
                 replace(value, tags=tuple(tag for tag in value.tags if tag in tags))
                 for value in cached
@@ -141,7 +142,7 @@ async def run_cached_dissection(service, artifact_id, lease_token, instructions,
         transformed = validate_fact_candidates(
             transformed,
             allowed_question_revision_ids={value.question_revision_id for value in cached},
-            max_output_facts=service.settings.max_output_facts,
+            max_output_facts=None if reuse_only else service.settings.max_output_facts,
             allowed_tag_names=tags,
         )
         if not instructions and {value.candidate_id for value in transformed} != {

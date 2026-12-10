@@ -514,11 +514,11 @@ def validate_fact_candidates(
     candidates: Sequence[FactCandidate],
     *,
     allowed_question_revision_ids: Collection[UUID],
-    max_output_facts: int,
+    max_output_facts: int | None,
     allowed_tag_names: Collection[str] | None = None,
 ) -> tuple[FactCandidate, ...]:
-    """Validate provider fact candidates against provenance and bounds."""
-    if len(candidates) > max_output_facts:
+    """Validate facts; use no count bound for aggregates of validated responses."""
+    if max_output_facts is not None and len(candidates) > max_output_facts:
         raise AnalysisValidationError(
             f"Provider returned {len(candidates)} facts, above the "
             f"{max_output_facts}-fact output bound"

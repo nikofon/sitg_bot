@@ -18,7 +18,7 @@ boundary), [services/analysis_jobs.py](../src/sitg_bot/services/analysis_jobs.py
 `estimate_common_knowledge` and palette-only `classify_facts` operations.
 [Anki interchange](anki-interchange.md) owns the optional import-tagging contract. Extraction/transformation assign only explicitly
 requested tag names; authorship is resolved from pinned source records, never model output.
-`ProviderSettings` bounds provider, model, timeout, chunk size, output fact
+`ProviderSettings` bounds provider, model, timeout, chunk size, per-response output fact
 count, concurrency and prompt/schema/tokenizer versions; credentials stay
 server-side and out of `redacted()` logging. Packet content and instructions
 are data and never grant tools or authority. Packets are scanned in bounded
