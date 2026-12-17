@@ -1455,6 +1455,12 @@ a.secondary-button {
   text-align: center;
 }
 
+/* Keep question positions and the participants header on one line; the
+   row header (names) still wraps, and the table scrolls horizontally. */
+.player-game-grid th[scope="col"] {
+  white-space: nowrap;
+}
+
 .player-game-grid th[scope="row"] {
   text-align: left;
   font-weight: 500;
@@ -1512,6 +1518,18 @@ a.secondary-button {
 .game-participant-outcome.outcome-lost {
   color: var(--tg-theme-destructive-text-color);
   background: color-mix(in srgb, var(--tg-theme-destructive-text-color) 14%, transparent);
+}
+
+/* Narrow Mini App windows: give long names the row, drop the badge below. */
+@media (max-width: 480px) {
+  .game-participant {
+    grid-template-columns: 2.2rem minmax(0, 1fr) auto;
+  }
+
+  .game-participant-outcome {
+    grid-column: 2 / -1;
+    justify-self: start;
+  }
 }
 
 .answer-legend {
