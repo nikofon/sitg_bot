@@ -12,6 +12,9 @@ from sitg_bot.bot.presenters.models import (
     ReplyKeyboardModel,
 )
 from sitg_bot.bot.presenters.players import player_name
+from sitg_bot.domain.seven_o_three_x import AnswerCounts, ranking_key
+
+FLAT_RULESET = "7o3x"
 
 
 def game_keyboard():
@@ -121,15 +124,127 @@ def start_message(view, localization, locale):
     keyboard = (
         game_keyboard() if any(p["self"] for p in view["participants"]) else RemoveKeyboardModel()
     )
-    text = localization.text("flow.started", locale, players="{players}").replace(
-        "{players}", players
-    )
+    if view.get("ruleset") == FLAT_RULESET:
+        targets = view.get("targets") or {}
+        text = localization.text(
+            "flow.started_flat",
+            locale,
+            correct=targets.get("correct", "—"),
+            incorrect=targets.get("incorrect", "—"),
+            players="{players}",
+        ).replace("{players}", players)
+    else:
+        text = localization.text("flow.started", locale, players="{players}").replace(
+            "{players}", players
+        )
     if view.get("question_fully_read_indication", True):
         text += "\n\n" + localization.text("flow.question_fully_read_indication", locale)
     return MessageModel(text, keyboard)
 
 
+def flat_ranking_value(player):
+    """Backend ranking contract; presenters never re-derive flat game rules."""
+    counts = player.get("score") if isinstance(player.get("score"), dict) else None
+    correct = player.get("correct_count", (counts or {}).get("correct", 0))
+    incorrect = player.get("incorrect_count", (counts or {}).get("incorrect", 0))
+    return ranking_key(
+        AnswerCounts(int(correct or 0), int(incorrect or 0)),
+        won_at=player.get("winning_order"),
+    )
+
+
+def flat_order(players):
+    return sorted(players, key=flat_ranking_value, reverse=True)
+
+
+def _rating_lines(view, player, localization, locale):
+    lines = []
+    for scope in ("ruleset", "tournament"):
+        for change in view.get("rating_changes", []):
+            if change["player_id"] != player["id"] or change["scope"] != scope:
+                continue
+            lines.append(
+                localization.text(
+                    "flow.rating_" + scope,
+                    locale,
+                    before=f"{Decimal(str(change['before'])):.2f}",
+                    after=f"{Decimal(str(change['after'])):.2f}",
+                    delta=f"{Decimal(str(change['delta'])):+.2f}",
+                )
+            )
+    return lines
+
+
+def counts_message(view, localization, locale):
+    """Durable flat counters projection: ordered pair scores and terminal status."""
+    lines = [localization.text("flow.counts_header", locale)]
+    for player in flat_order(view["participants"]):
+        line = _counts_line(player, view, localization, locale)
+        if player.get("outcome"):
+            line += " — " + localization.text("game.outcome." + player["outcome"], locale)
+        elif not player.get("active", True):
+            line += " — " + localization.text("game.score_disconnected", locale)
+        lines.append(line)
+    return MessageModel("\n".join(lines))
+
+
+def _counts_line(player, view, localization, locale):
+    counts = player.get("score") if isinstance(player.get("score"), dict) else None
+    return localization.text(
+        "flow.counts_line",
+        locale,
+        name=player_name(player, view.get("bot_username")),
+        correct=player.get("correct_count", (counts or {}).get("correct", 0)),
+        incorrect=player.get("incorrect_count", (counts or {}).get("incorrect", 0)),
+    )
+
+
+def flat_scoreboard_text(view, params, localization, locale):
+    lines = [localization.text("game.scores", locale)]
+    for player in flat_order(params.get("players") or ()):
+        line = _counts_line(player, view, localization, locale)
+        if player.get("outcome"):
+            line += " — " + localization.text("game.outcome." + player["outcome"], locale)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def flat_score_text(view, localization, locale, *, final=False):
+    lines = [localization.text("flow.final_score" if final else "game.scores", locale)]
+    for i, player in enumerate(flat_order(view["participants"]), 1):
+        # Final display uses the backend's shared places, never a presenter rule.
+        rank = player.get("place") if final and player.get("place") is not None else i
+        if not final and not player.get("is_chair") and not player.get("joined", True):
+            lines.append(localization.text(
+                "game.score_not_connected", locale,
+                rank=rank, name=player_name(player, view.get("bot_username")),
+            ))
+            continue
+        line = localization.text(
+            "flow.flat_score_line",
+            locale,
+            rank=rank,
+            name=player_name(player, view.get("bot_username")),
+            correct=player.get("correct_count", 0),
+            incorrect=player.get("incorrect_count", 0),
+        )
+        if player.get("outcome"):
+            line += " — " + localization.text("game.outcome." + player["outcome"], locale)
+        elif not final and not player.get("is_chair") and not player.get("active", True):
+            line += " — " + localization.text("game.score_disconnected", locale)
+        lines.append(line)
+        if final:
+            lines.extend(_rating_lines(view, player, localization, locale))
+    if final:
+        if view.get("rating_pending"):
+            lines.append(localization.text("game.rating_pending", locale))
+        lines.append("\n" + localization.text("flow.quit_hint", locale))
+    return "\n".join(lines)
+
+
 def score_text(view, localization, locale, *, final=False):
+    if view.get("ruleset") == FLAT_RULESET:
+        return flat_score_text(view, localization, locale, final=final)
     lines = [localization.text("flow.final_score" if final else "game.scores", locale)]
     players = sorted(view["participants"], key=lambda p: -p["score"])
     for i, player in enumerate(players, 1):
@@ -154,19 +269,7 @@ def score_text(view, localization, locale, *, final=False):
         if not final and not player.get("is_chair") and not player.get("active", True):
             lines[-1] += " — " + localization.text("game.score_disconnected", locale)
         if final:
-            for scope in ("ruleset", "tournament"):
-                for change in view.get("rating_changes", []):
-                    if change["player_id"] != player["id"] or change["scope"] != scope:
-                        continue
-                    lines.append(
-                        localization.text(
-                            "flow.rating_" + scope,
-                            locale,
-                            before=f"{Decimal(str(change['before'])):.2f}",
-                            after=f"{Decimal(str(change['after'])):.2f}",
-                            delta=f"{Decimal(str(change['delta'])):+.2f}",
-                        )
-                    )
+            lines.extend(_rating_lines(view, player, localization, locale))
     if final:
         if view.get("rating_pending"):
             lines.append(localization.text("game.rating_pending", locale))

@@ -189,6 +189,42 @@ the game lock. Persisted prompts keep their original target across restarts, so 
 cannot become an answer to a later question. Public views use platform player IDs; username
 links require consent and a shared completed game.
 
+## Native flat 7o3x delivery
+
+The same delivery engine (ordered event cursor, message/prompt ledger, per-chat locks,
+reveal coalescing and chunking, durable timing, cleanup) also projects the dormant flat
+7o3x ruleset for Ladder games created through explicit test registries. Default registries
+remain SI-only; activation belongs to the final integration owner. Flat differences:
+
+- No themes or costs: `game_started` is followed by `question_started`, which announces
+  ordered progress (“Question N of M”) from the materialized packet rounds. Question
+  `value` is null and never rendered; `/themes` and theme lists stay unavailable because
+  flat games announce no themes (capability-gated, never a fake list).
+- Scores are pairs: participant scores are `{correct, incorrect}`. `/score`, `/results`,
+  `scoreboard` events and the durable counters message (ledger key `counters`, edited
+  after every `answer_counts_updated`) render ✅/❌ counts ordered by the backend ranking
+  contract (`domain/seven_o_three_x.ranking_key`); presenters never re-derive flat rules.
+  Final results show the backend's shared places, won/lost markers and the recorded
+  ruleset/tournament rating changes — never point totals or “Without penalties”.
+- Winning and losing: reaching the correct target wins; reaching the incorrect target
+  eliminates. `answer_counts_updated` carries the effective counter/outcome/winning-order
+  facts and triggers a one-time localized notice naming the winner/loser. Terminal
+  players remain participants and spectators: they keep viewing, reconnect, chat, pause,
+  appeal and the appeal electorate, while buzz/answer are denied with outcome-specific
+  messages (`game.denied.outcome_won` / `game.denied.outcome_lost`) instead of the
+  generic ineligibility text.
+- Appeals reuse the existing selection/voting/escalation flow unchanged. A mid-game
+  `appeal_score_corrected` re-edits the durable counters message; after completion it
+  re-renders the final results message. Corrections restore or remove buzz eligibility
+  and can revise the winner order without any replay.
+- Reconnection shows the ordered question progress instead of a theme/cost announcement,
+  then restores the question text (hidden while another player answers), the answer,
+  commentary and accepted answers only after completion, plus the counters message.
+- Flat message spacing: `FLAT_FLOW_DELAYS` measures `game_started → question_started`
+  with `message_delay` and `question_completed → question_started`/`game_completed` with
+  `between_questions_delay` from actual Telegram delivery time. All-terminal remaining
+  questions still render with the ordinary backend reveal/buzz timings.
+
 ## Recovery, exit, and cleanup
 
 `telegram_game_views` stores the ordered event cursor, message/prompt ledger, and dismissal

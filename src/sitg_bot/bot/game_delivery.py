@@ -12,7 +12,10 @@ from aiogram.types import ForceReply, ReplyKeyboardRemove
 
 from sitg_bot.application.protocol import RetryableDeliveryError, TerminalDeliveryError
 from sitg_bot.bot.presenters.game import (
+    FLAT_RULESET,
     appeal_ballot,
+    counts_message,
+    flat_scoreboard_text,
     game_keyboard,
     join_message,
     plain_chunks,
@@ -51,6 +54,18 @@ FLOW_DELAYS = {
         "theme_started": "between_themes_delay",
         "game_completed": "message_delay",
         "game_finalized": "message_delay",
+    },
+}
+
+# Flat 7o3x shares the durable timing machinery but has no theme/cost stages:
+# the start message is spaced from the first question by message_delay, and
+# every question completion (including the last) uses between_questions_delay.
+FLAT_FLOW_DELAYS = {
+    "ready_countdown": {"game_started": "ready_delay"},
+    "game_started": {"question_started": "message_delay"},
+    "question_completed": {
+        "question_started": "between_questions_delay",
+        "game_completed": "between_questions_delay",
     },
 }
 
@@ -240,10 +255,15 @@ class GameDelivery:
 
     async def _record_delays(self, chat, game, messages, view, event):
         kind, params = event["kind"], event["parameters"]
-        targets = FLOW_DELAYS.get(kind)
+        table = FLAT_FLOW_DELAYS if view.get("ruleset") == FLAT_RULESET else FLOW_DELAYS
+        targets = table.get(kind)
         if not targets or (kind == "scoreboard" and params.get("reason") != "theme_completed"):
             return
-        key = "start" if kind == "ready_countdown" else f"event:{event['sequence']}"
+        key = (
+            "start"
+            if kind in {"ready_countdown", "game_started"}
+            else f"event:{event['sequence']}"
+        )
         prefix = (
             f"question:{params['round_id']}:"
             if kind == "question_token_revealed" else key + ":"
@@ -264,6 +284,16 @@ class GameDelivery:
             }
         await self.record(chat, game, key="_flow_delays", value=timings)
         messages["_flow_delays"] = timings
+
+    async def _render_counts(self, chat, game, messages, view):
+        """Durable flat counters projection; SI keeps its themed scoreboard flow."""
+        if view.get("ruleset") != FLAT_RULESET:
+            return
+        await self._send(
+            chat, game, messages, "counters",
+            counts_message(view, self.localization, view["locale"]),
+            edit=True,
+        )
 
     async def _event(self, chat, game, messages, view, event):
         locale = view["locale"]
@@ -352,6 +382,17 @@ class GameDelivery:
                 key,
                 MessageModel(t("flow.cost", theme=params["theme"], value=params["value"])),
             )
+        elif kind == "question_started":
+            await self._send(
+                chat, game, messages, key,
+                MessageModel(
+                    t(
+                        "flow.question_progress",
+                        number=params.get("sequence"),
+                        total=params.get("total") or view.get("question_total") or "—",
+                    )
+                ),
+            )
         elif kind == "question_token_revealed":
             if time.monotonic() - self.last_edit.get(chat, 0) < 0.8:
                 raise RetryableDeliveryError("Coalesced reveal", retry_after_seconds=1)
@@ -401,6 +442,23 @@ class GameDelivery:
                     chat, game, messages, round_id,
                     question_text(params["revealed_text"], params.get("fully_announced", False)),
                 )
+        elif kind == "answer_counts_updated":
+            if params.get("outcome"):
+                won = params["outcome"] == "won"
+                await self._send(
+                    chat, game, messages, key,
+                    MessageModel(
+                        t(
+                            "flow.outcome_won" if won else "flow.outcome_lost",
+                            name=params.get("name") or "—",
+                            count=(
+                                params.get("correct_count", 0)
+                                if won else params.get("incorrect_count", 0)
+                            ),
+                        )
+                    ),
+                )
+            await self._render_counts(chat, game, messages, view)
         elif kind == "question_completed":
             await self._question(
                 chat, game, messages, round_id, question_text(params["text"], True)
@@ -426,14 +484,17 @@ class GameDelivery:
                 MessageModel(t("game.theme_completed", name=params["name"])),
             )
         elif kind == "scoreboard":
-            text = (
-                t("game.scores")
-                + "\n"
-                + "\n".join(
-                    f"{player_name(p, self.bot_username)}: {p['score']}"
-                    for p in sorted(params["players"], key=lambda p: -p["score"])
+            if view.get("ruleset") == FLAT_RULESET:
+                text = flat_scoreboard_text(view, params, self.localization, locale)
+            else:
+                text = (
+                    t("game.scores")
+                    + "\n"
+                    + "\n".join(
+                        f"{player_name(p, self.bot_username)}: {p['score']}"
+                        for p in sorted(params["players"], key=lambda p: -p["score"])
+                    )
                 )
-            )
             await self._send(chat, game, messages, key, MessageModel(text))
         elif kind in {"game_completed", "game_finalized"}:
             await self._send(
@@ -490,16 +551,21 @@ class GameDelivery:
                     keyboard,
                 ),
             )
-        elif kind == "appeal_score_corrected" and view["status"] in {"completed", "finalized"}:
-            await self._send(
-                chat,
-                game,
-                messages,
-                "results",
-                MessageModel(score_text(view, self.localization, locale, final=True)),
-                edit=True,
-                markup=ReplyKeyboardRemove(),
-            )
+        elif kind == "appeal_score_corrected":
+            if view["status"] in {"completed", "finalized"}:
+                await self._send(
+                    chat,
+                    game,
+                    messages,
+                    "results",
+                    MessageModel(score_text(view, self.localization, locale, final=True)),
+                    edit=True,
+                    markup=ReplyKeyboardRemove(),
+                )
+            else:
+                # A mid-game flat correction can restore or remove eligibility
+                # and revise the winner order; update the durable counters.
+                await self._render_counts(chat, game, messages, view)
         elif kind in {
             "game_cancelled", "game_abandoned", "game_failed_to_start", "game_inactivity_closed",
         }:
@@ -516,29 +582,50 @@ class GameDelivery:
                 chat, game, messages, key, MessageModel(t("flow.reconnected"), keyboard)
             )
             question = view.get("question")
+            flat = view.get("ruleset") == FLAT_RULESET
             if question:
-                await self._send(
-                    chat,
-                    game,
-                    messages,
-                    key + ":cost",
-                    MessageModel(
-                        t(
-                            "flow.cost",
-                            theme=(view.get("theme") or {}).get("name", "—"),
-                            value=question["value"],
-                        )
-                    ),
-                )
-                remaining = (
-                    messages[key + ":cost"].get("delivered_at", 0)
-                    + view.get("timing_settings", {}).get("question_cost_announcement_delay", 0)
-                    - time.time()
-                )
-                if remaining > 0:
-                    raise RetryableDeliveryError(
-                        "Reconnection question cost delay", retry_after_seconds=math.ceil(remaining)
+                if flat:
+                    # Flat reconnects show ordered progress instead of a themed
+                    # cost announcement; reveals start immediately, no cost delay.
+                    await self._send(
+                        chat,
+                        game,
+                        messages,
+                        key + ":progress",
+                        MessageModel(
+                            t(
+                                "flow.question_progress",
+                                number=question["sequence"],
+                                total=view.get("question_total") or "—",
+                            )
+                        ),
                     )
+                else:
+                    await self._send(
+                        chat,
+                        game,
+                        messages,
+                        key + ":cost",
+                        MessageModel(
+                            t(
+                                "flow.cost",
+                                theme=(view.get("theme") or {}).get("name", "—"),
+                                value=question["value"],
+                            )
+                        ),
+                    )
+                    remaining = (
+                        messages[key + ":cost"].get("delivered_at", 0)
+                        + view.get("timing_settings", {}).get(
+                            "question_cost_announcement_delay", 0
+                        )
+                        - time.time()
+                    )
+                    if remaining > 0:
+                        raise RetryableDeliveryError(
+                            "Reconnection question cost delay",
+                            retry_after_seconds=math.ceil(remaining),
+                        )
                 await self._question(
                     chat,
                     game,
@@ -564,6 +651,8 @@ class GameDelivery:
                         await self._send(
                             chat, game, messages, key + f":answer:{i}", MessageModel(chunk)
                         )
+            if flat:
+                await self._render_counts(chat, game, messages, view)
             if view.get("appeal"):
                 ballot = {**view["appeal"], "can_vote": "vote" in view["actions"]}
                 await self._send(

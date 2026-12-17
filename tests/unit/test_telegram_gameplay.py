@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import html
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
@@ -1056,3 +1057,281 @@ async def test_score_command_and_scoreboard_sort_descending():
     text = bot.send_message.await_args.args[1]
     assert text.index(names[1]) < text.index(names[2]) < text.index(names[0])
     assert text.count('<a href="https://t.me/test_bot/profiles?startapp=player_') == 3
+
+
+def flat_participants():
+    return [
+        {
+            "id": str(UUID(int=2)), "name": "Me", "self": True, "joined": True, "active": True,
+            "is_chair": False, "place": None, "vote_reason": None,
+            "score": {"correct": 3, "incorrect": 1},
+            "correct_count": 3, "incorrect_count": 1,
+            "outcome": None, "winning_order": None,
+        },
+        {
+            "id": str(UUID(int=3)), "name": "Rival", "self": False, "joined": True, "active": True,
+            "is_chair": False, "place": None, "vote_reason": None,
+            "score": {"correct": 7, "incorrect": 0},
+            "correct_count": 7, "incorrect_count": 0,
+            "outcome": "won", "winning_order": 9,
+        },
+        {
+            "id": str(UUID(int=4)), "name": "Third", "self": False, "joined": True, "active": True,
+            "is_chair": False, "place": None, "vote_reason": None,
+            "score": {"correct": 1, "incorrect": 3},
+            "correct_count": 1, "incorrect_count": 3,
+            "outcome": "lost", "winning_order": None,
+        },
+    ]
+
+
+def question_started_event(sequence, number, total=12, round_id=ROUND):
+    # The flat payload carries the ordered question number under "sequence".
+    return {
+        "sequence": sequence,
+        "kind": "question_started",
+        "parameters": {"round_id": str(round_id), "sequence": number, "total": total},
+    }
+
+
+def flat_view(**changes):
+    base = view(
+        ruleset="7o3x",
+        ruleset_version=1,
+        targets={"correct": 7, "incorrect": 3},
+        question_total=12,
+        theme=None,
+        themes=[],
+        timing_settings={},
+        participants=flat_participants(),
+        question={
+            "round_id": ROUND, "sequence": 3, "value": None, "text": "Visible <text>",
+            "form": None, "accepted_buzzer_id": None, "revealed_answer": None,
+            "revealed_token_count": 1, "total_token_count": 2, "fully_announced": False,
+        },
+    )
+    base.update(changes)
+    return base
+
+
+@pytest.mark.parametrize("locale", ["en", "ru"])
+async def test_flat_start_message_announces_targets_without_themes(locale):
+    bot, protocol, delivery = fixture(flat_view(locale=locale))
+    protocol.events = [event(1, "game_started")]
+    await delivery.sync(42, GAME)
+    text = bot.send_message.await_args.args[1]
+    localization = LocalizationService()
+    assert "7o3x" in text
+    assert "7" in text and "3" in text
+    assert "/themes" not in text
+    assert localization.text("flow.started", locale, players="") not in text
+    # The buzz/pause/appeal keyboard is installed for flat participants too.
+    markup = bot.send_message.await_args.kwargs["reply_markup"]
+    assert isinstance(markup, ReplyKeyboardMarkup)
+
+
+@pytest.mark.parametrize("locale", ["en", "ru"])
+async def test_flat_question_progress_is_ordered_and_value_free(locale):
+    bot, protocol, delivery = fixture(flat_view(locale=locale))
+    protocol.events = [question_started_event(1, 4)]
+    await delivery.sync(42, GAME)
+    text = bot.send_message.await_args.args[1]
+    assert text == LocalizationService().text(
+        "flow.question_progress", locale, number=4, total=12
+    )
+    assert "theme" not in text.lower()
+
+
+async def test_flat_start_to_first_question_delay_survives_restart(monkeypatch):
+    now = 1000.0
+    monkeypatch.setattr("sitg_bot.bot.game_delivery.time.time", lambda: now)
+    bot, protocol, delivery = fixture(flat_view(timing_settings={"message_delay": 2.5}))
+    protocol.events = [event(1, "game_started")]
+    await delivery.sync(42, GAME)
+    calls = bot.send_message.await_count
+    protocol.events.append(question_started_event(2, 1))
+    with pytest.raises(RetryableDeliveryError):
+        await delivery.sync(42, GAME)
+    assert protocol.sequence == 1
+    assert bot.send_message.await_count == calls
+    now += 2.5
+    restarted = GameDelivery(bot, LocalizationService(), protocol, None)
+    await restarted.sync(42, GAME)
+    assert protocol.sequence == 2
+
+
+async def test_flat_between_questions_delay_gates_next_question(monkeypatch):
+    now = 1000.0
+    monkeypatch.setattr("sitg_bot.bot.game_delivery.time.time", lambda: now)
+    bot, protocol, delivery = fixture(flat_view(
+        timing_settings={"between_questions_delay": 1.5},
+    ))
+    protocol.events = [event(
+        1, "question_completed", round_id=ROUND, text="Full question", answer="Answer",
+        commentary="", author="Author", accepted_answers=[],
+    )]
+    await delivery.sync(42, GAME)
+    protocol.events.append(question_started_event(2, 4))
+    with pytest.raises(RetryableDeliveryError):
+        await delivery.sync(42, GAME)
+    assert protocol.sequence == 1
+    now += 1.5
+    restarted = GameDelivery(bot, LocalizationService(), protocol, None)
+    await restarted.sync(42, GAME)
+    assert protocol.sequence == 2
+
+
+@pytest.mark.parametrize("locale", ["en", "ru"])
+async def test_flat_counts_message_outcome_notice_and_ledger_idempotency(locale):
+    bot, protocol, delivery = fixture(flat_view(locale=locale))
+    protocol.events = [
+        event(
+            1, "answer_judged", round_id=ROUND, attempt_id=str(UUID(int=7)),
+            timed_out=False, original_correct=True, final_correct=True,
+            count_delta={"correct": 1, "incorrect": 0}, mine=True, answer="Answer",
+            name="Me",
+        ),
+        event(
+            2, "answer_counts_updated", round_id=ROUND, participant_id=str(UUID(int=3)),
+            correct_count=7, incorrect_count=0, outcome="won", winning_order=9,
+            name="Rival", mine=False,
+        ),
+    ]
+    await delivery.sync(42, GAME)
+    texts = [call.args[1] for call in bot.send_message.await_args_list]
+    localization = LocalizationService()
+    assert localization.text("flow.correct", locale) in texts
+    assert localization.text("flow.outcome_won", locale, name="Rival", count=7) in texts
+    counters = protocol.messages["counters"]
+    assert counters["ids"] and counters["digest"]
+    sent = bot.send_message.await_count
+    # A retried batch re-renders from the ledger without duplicate sends.
+    protocol.sequence = 0
+    restarted = GameDelivery(bot, LocalizationService(), protocol, None)
+    await restarted.sync(42, GAME)
+    assert bot.send_message.await_count == sent
+
+
+async def test_flat_counts_message_orders_winners_then_pairs():
+    bot, protocol, delivery = fixture(flat_view(locale="en"))
+    protocol.events = [event(
+        1, "answer_counts_updated", round_id=ROUND, participant_id=str(UUID(int=2)),
+        correct_count=3, incorrect_count=1, outcome=None, winning_order=None,
+        name="Me", mine=True,
+    )]
+    await delivery.sync(42, GAME)
+    entry = protocol.messages["counters"]
+    assert entry["ids"]
+    text = bot.send_message.await_args.args[1]
+    lines = text.splitlines()
+    assert lines[0] == LocalizationService().text("flow.counts_header", "en")
+    assert lines[1].index("Rival") >= 0 and "7" in lines[1]
+    assert "won" in lines[1].lower()
+    assert "Me" in lines[2]
+    assert "eliminated" in lines[3].lower()
+
+
+async def test_flat_scoreboard_event_renders_pair_counts_in_ranking_order():
+    bot, protocol, delivery = fixture(flat_view(locale="en"))
+    protocol.events = [event(1, "scoreboard", reason="player_requested", players=[
+        {"name": "Me", "score": {"correct": 3, "incorrect": 1},
+         "player_id": str(UUID(int=2)), "outcome": None, "winning_order": None},
+        {"name": "Rival", "score": {"correct": 7, "incorrect": 0},
+         "player_id": str(UUID(int=3)), "outcome": "won", "winning_order": 9},
+        {"name": "Third", "score": {"correct": 3, "incorrect": 2},
+         "player_id": str(UUID(int=4)), "outcome": None, "winning_order": None},
+    ])]
+    await delivery.sync(42, GAME)
+    text = bot.send_message.await_args.args[1]
+    assert text.index("Rival") < text.index("Me") < text.index("Third")
+    assert "✅ 3 / ❌ 1" in text
+
+
+async def test_flat_final_scores_use_backend_places_and_pair_counts():
+    participants = flat_participants()
+    participants[0].update(place=Decimal(2), outcome="lost")
+    participants[1].update(place=Decimal(1))
+    participants[2].update(place=Decimal(2))
+    snapshot = flat_view(
+        status="finalized", participants=participants, actions=[],
+        rating_changes=[{
+            "player_id": str(UUID(int=3)), "scope": "ruleset",
+            "before": "10", "after": "12", "delta": "2",
+        }],
+    )
+    text = score_text(snapshot, LocalizationService(), "en", final=True)
+    lines = text.splitlines()
+    assert lines[0] == LocalizationService().text("flow.final_score", "en")
+    assert lines[1].startswith("1) Rival")
+    assert "✅ 7 / ❌ 0" in lines[1] and "won" in lines[1].lower()
+    # Equal non-winner records share the backend's occupied places.
+    assert lines[3].startswith("2) Me") and "eliminated" in lines[3].lower()
+    assert lines[4].startswith("2) Third")
+    assert LocalizationService().text(
+        "flow.rating_ruleset", "en", before="10.00", after="12.00", delta="+2.00"
+    ) in text
+    assert "Without penalties" not in text
+
+
+async def test_flat_score_command_never_renders_scalar_si_line():
+    snapshot = flat_view(actions=[])
+    backend, message, navigation = handler_fixture(snapshot)
+    message.text = "/score"
+    await handle_game_command(
+        message, backend, object(), LocalizationService(), "en", navigation,
+        SimpleNamespace(), None,
+    )
+    text = backend.game_delivery.send.await_args.args[3].text
+    assert "Score:" not in text and "Without penalties" not in text
+    assert "✅ 7 / ❌ 0" in text
+    assert text.index("Rival") < text.index("Me")
+
+
+async def test_flat_reconnect_shows_progress_and_counts_not_cost():
+    snapshot = flat_view(actions=["buzz"])
+    bot, protocol, delivery = fixture(snapshot)
+    protocol.events = [event(
+        1, "player_reconnected", participant_id=str(UUID(int=2)), mine=True, name="Me",
+    )]
+    await delivery.sync(42, GAME)
+    texts = [call.args[1] for call in bot.send_message.await_args_list]
+    localization = LocalizationService()
+    assert localization.text("flow.reconnected", "ru") in texts
+    assert localization.text("flow.question_progress", "ru", number=3, total=12) in texts
+    assert not any("Question for" in text or "Вопрос за" in text for text in texts)
+    assert "counters" in protocol.messages
+    assert protocol.messages["screen"]["round_id"] == ROUND
+
+
+async def test_flat_active_appeal_correction_refreshes_counts_only():
+    bot, protocol, delivery = fixture(flat_view(locale="en"))
+    protocol.events = [event(
+        1, "appeal_score_corrected", appeal_id=str(UUID(int=9)), corrections=[{
+            "participant_id": str(UUID(int=2)), "attempt_id": str(UUID(int=7)),
+            "delta": 0, "correct_delta": 1, "incorrect_delta": -1,
+            "neutralized": False, "final_correct": True,
+        }],
+    )]
+    await delivery.sync(42, GAME)
+    assert "counters" in protocol.messages
+    assert "results" not in protocol.messages
+    # The SI projection of the same mid-game event stays silent.
+    bot, protocol, delivery = fixture(view(locale="en"))
+    protocol.events = [event(
+        1, "appeal_score_corrected", appeal_id=str(UUID(int=9)), corrections=[],
+    )]
+    await delivery.sync(42, GAME)
+    assert bot.send_message.await_count == 0
+
+
+async def test_flat_completed_appeal_correction_rerenders_final_results():
+    snapshot = flat_view(status="finalized", actions=[])
+    for player in snapshot["participants"]:
+        player["place"] = Decimal(1)
+    bot, protocol, delivery = fixture(snapshot)
+    protocol.events = [event(
+        1, "appeal_score_corrected", appeal_id=str(UUID(int=9)), corrections=[],
+    )]
+    await delivery.sync(42, GAME)
+    assert "results" in protocol.messages
+    assert "✅" in bot.send_message.await_args.args[1]

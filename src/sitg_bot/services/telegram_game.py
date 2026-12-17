@@ -45,6 +45,11 @@ TERMINAL_GAME_STATUSES = (
     "invalidated",
 )
 
+# Rulesets whose native Telegram gameplay projection this adapter is authorized
+# to render. Flat 7o3x v1 shares the SI event ledger, buzz/answer/appeal actions
+# and durable delivery; it only differs in score/question projections.
+NATIVE_RULESETS = frozenset({("si", 1), ("7o3x", 1)})
+
 
 class _BoundDatabase:
     """Reuse the outer locked transaction for existing domain service operations."""
@@ -460,6 +465,8 @@ class TelegramGameService:
                 .all()
             )
             frames = []
+            flat = PersistentGameService._is_flat(game)
+            question_total = None
             for event in events:
                 params = dict(event.payload)
                 round_id = params.get("round_id")
@@ -472,11 +479,14 @@ class TelegramGameService:
                     revision = await session.get(
                         QuestionRevisionRecord, current.question_revision_id
                     )
-                    placement = await PersistentGameService(_BoundDatabase(session))._placement(
-                        session, game, current
-                    )
-                    theme = await session.get(ThemeRevisionRecord, placement.theme_revision_id)
-                    params["theme"] = theme.name
+                    if not flat:
+                        placement = await PersistentGameService(
+                            _BoundDatabase(session)
+                        )._placement(session, game, current)
+                        theme = await session.get(
+                            ThemeRevisionRecord, placement.theme_revision_id
+                        )
+                        params["theme"] = theme.name
                     if event.kind == "question_completed":
                         params.update(
                             text=revision.text,
@@ -498,6 +508,21 @@ class TelegramGameService:
                         public = await session.get(PlayerRecord, participant.player_id)
                         params["name"] = public.public_nickname
                         params["form"] = revision.form if params["mine"] else None
+                if flat and event.kind == "question_started":
+                    if question_total is None:
+                        question_total = await session.scalar(
+                            select(func.count())
+                            .select_from(QuestionRoundRecord)
+                            .where(QuestionRoundRecord.game_id == game.id)
+                        )
+                    params["total"] = question_total
+                if event.kind == "answer_counts_updated":
+                    participant = await session.get(
+                        GameParticipantRecord, UUID(params["participant_id"])
+                    )
+                    public = await session.get(PlayerRecord, participant.player_id)
+                    params["mine"] = public.id == player.id
+                    params["name"] = public.public_nickname
                 if event.kind == "answer_judged":
                     attempt = await session.get(AnswerAttemptRecord, UUID(params["attempt_id"]))
                     participant = await session.get(GameParticipantRecord, attempt.participant_id)
@@ -570,9 +595,15 @@ class TelegramGameService:
                                 "name": p["display_name"], "score": p["score"],
                                 "player_id": str(identities[p["telegram_user_id"]])
                                 if p.get("telegram_user_id") in identities else None,
+                                # Flat scoreboards keep the terminal-status facts;
+                                # SI payloads do not carry them.
+                                **({
+                                    "outcome": p["outcome"],
+                                    "winning_order": p["winning_order"],
+                                } if "outcome" in p else {}),
                             }
                             for p in params.get("players", ())
-                        ]
+                        ],
                     }
                 frames.append(
                     {"sequence": event.sequence, "kind": event.kind, "parameters": params}
@@ -755,6 +786,7 @@ class TelegramGameService:
     async def _view(self, session, player, game, member, observer):
         games = PersistentGameService(_BoundDatabase(session))
         snapshot = await games._snapshot(session, game)
+        flat = snapshot.game_ruleset == "7o3x"
         rows = (
             await session.execute(
                 select(GameParticipantRecord, PlayerRecord)
@@ -801,28 +833,38 @@ class TelegramGameService:
                 if game.status in {"completed", "finalized"}
                 else ()
             )
-            participants.append(
-                {
-                    "id": str(public.id),
-                    "name": public.public_nickname,
-                    "joined": item.joined,
-                    "active": item.active,
-                    "is_chair": _participant.is_chair,
-                    "score": item.score,
-                    "correct_points": await self._correct_points(session, _participant.id),
-                    "place": item.place,
-                    "self": public.id == player.id,
-                    "vote_reason": vote_reason,
-                    "reported": reported,
-                    "telegram_username": public.telegram_username
-                    if (
-                        game.status in {"completed", "finalized"}
-                        and member is not None
-                        and public.telegram_public
-                    )
-                    else None,
-                }
-            )
+            entry = {
+                "id": str(public.id),
+                "name": public.public_nickname,
+                "joined": item.joined,
+                "active": item.active,
+                "is_chair": _participant.is_chair,
+                "score": item.score,
+                "correct_points": await self._correct_points(session, _participant.id),
+                "place": item.place,
+                "self": public.id == player.id,
+                "vote_reason": vote_reason,
+                "reported": reported,
+                "telegram_username": public.telegram_username
+                if (
+                    game.status in {"completed", "finalized"}
+                    and member is not None
+                    and public.telegram_public
+                )
+                else None,
+            }
+            if flat:
+                # Terminal status and pair counters are flat gameplay facts; SI
+                # keeps its scalar score projection untouched.
+                entry.update(
+                    {
+                        "correct_count": item.correct_count,
+                        "incorrect_count": item.incorrect_count,
+                        "outcome": item.outcome,
+                        "winning_order": item.winning_order,
+                    }
+                )
+            participants.append(entry)
         question = asdict(snapshot.question) if snapshot.question else None
         if question:
             question["author"] = None
@@ -874,8 +916,7 @@ class TelegramGameService:
             and member.active
             and member.joined
             and game.status == "active"
-            and snapshot.game_ruleset == "si"
-            and snapshot.game_ruleset_version == 1
+            and (snapshot.game_ruleset, snapshot.game_ruleset_version) in NATIVE_RULESETS
         ):
             if question and game.phase == "question" and not snapshot.paused:
                 if question["accepted_buzzer_id"] == str(player.id):
@@ -993,7 +1034,7 @@ class TelegramGameService:
                 .order_by(GamePacketVersionRecord.selection_order)
             )
         )
-        return {
+        view = {
             "messages": messages or {},
             "dismissed": bool(cursor and cursor.dismissed_at),
             "id": str(game.id),
@@ -1034,3 +1075,16 @@ class TelegramGameService:
             ],
             "last_sequence": last_sequence or 0,
         }
+        if flat:
+            # Ordered question progress and the real pair targets; flat never
+            # projects synthetic themes, values or point costs.
+            view["question_total"] = await session.scalar(
+                select(func.count())
+                .select_from(QuestionRoundRecord)
+                .where(QuestionRoundRecord.game_id == game.id)
+            )
+            view["targets"] = {
+                "correct": snapshot.settings.correct_target,
+                "incorrect": snapshot.settings.incorrect_target,
+            }
+        return view

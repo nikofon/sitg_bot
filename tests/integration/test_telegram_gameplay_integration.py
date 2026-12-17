@@ -4,10 +4,14 @@ import asyncio
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import func, select
+from test_flat_packets import ADAPTERS as FLAT_ADAPTERS
+from test_flat_packets import RULESETS as FLAT_RULESETS
+from test_flat_packets import flat_fixture, publish_flat
 from test_lobby_architecture import database_url as database_url
 from test_lobby_architecture import packet as architecture_packet
 from test_lobby_architecture import tournament_fixture
@@ -18,7 +22,8 @@ from sitg_bot.domain.game_deadlines import (
     PAUSED_GAME_INACTIVITY_TIMEOUT,
 )
 from sitg_bot.domain.game_settings import GameSettings
-from sitg_bot.domain.packet import Question
+from sitg_bot.domain.packet import FlatPacket, Question
+from sitg_bot.domain.seven_o_three_x_settings import SevenOThreeXSettings
 from sitg_bot.services.matchmaking import InvitationMatchmakingService
 from sitg_bot.services.navigation import TelegramNavigationService
 from sitg_bot.services.persistent_game import PersistentGameService
@@ -1032,5 +1037,186 @@ async def test_theme_commentary_is_announced_between_theme_and_first_question(da
         scoreboards = [e for e in delivery["events"] if e["kind"] == "scoreboard"]
         assert scoreboards
         assert scoreboards[-1]["parameters"]["reason"] == "theme_completed"
+    finally:
+        await database.close()
+
+
+async def flat_assigned_game(database, *, correct_target=2, incorrect_target=1):
+    """A dormant-registry flat Ladder game with immediate timings for delivery tests."""
+    fixture, packets = await flat_fixture(database, player_count=3)
+    content = FlatPacket(
+        "Delivery packet",
+        tuple(
+            Question(f"Delivery question {i}", f"Delivery answer {i}", "")
+            for i in range(4)
+        ),
+    )
+    stored, assignment = await publish_flat(database, fixture, packets, content)
+    async with database.transaction() as session:
+        policy = await session.scalar(select(TournamentPolicyVersionRecord).where(
+            TournamentPolicyVersionRecord.tournament_id == fixture.tournament_id,
+        ))
+        policy.default_parameters = SevenOThreeXSettings(
+            minimum_players=1, maximum_players=3,
+            correct_target=correct_target, incorrect_target=incorrect_target,
+            ready_delay=0, message_delay=0, question_token_delay=0,
+            between_questions_delay=0,
+        ).to_dict()
+        assignment = await session.get(type(assignment), assignment.id)
+        assignment.playable_by_members = True
+    games = PersistentGameService(
+        database, rulesets=FLAT_RULESETS, content_adapters=FLAT_ADAPTERS
+    )
+    snapshot = await games.create_game(
+        stored.version_id, list(fixture.inputs), tournament_id=fixture.tournament_id
+    )
+    for player in fixture.inputs:
+        await games.join(snapshot.id, player.telegram_user_id)
+    return fixture, games, snapshot.id
+
+
+async def flat_progress_until(database, games, game_id, player, predicate):
+    service = TelegramGameService(database)
+    for _ in range(200):
+        view = await service.view(player.telegram_user_id, game_id)
+        if predicate(view):
+            return view
+        async with database.transaction() as session:
+            game = await session.get(GameRecord, game_id, with_for_update=True)
+            for field in ("progression_deadline", "buzz_deadline", "answer_deadline"):
+                if getattr(game, field) is not None:
+                    setattr(game, field, datetime.now(UTC) - timedelta(seconds=1))
+        await games.progress_due(game_id)
+    pytest.fail("Flat game did not reach the requested state")
+
+
+async def test_flat_delivery_projection_terminal_buzz_denial_and_appeal_recovery(database_url):
+    database = Database(database_url)
+    try:
+        fixture, games, game_id = await flat_assigned_game(database)
+        service = TelegramGameService(database)
+        first, second, third = fixture.inputs
+        # Start and progress to the first revealed question.
+        view = await flat_progress_until(
+            database, games, game_id, first, lambda v: "buzz" in v["actions"]
+        )
+        assert view["ruleset"] == "7o3x"
+        assert view["targets"] == {"correct": 2, "incorrect": 1}
+        assert view["question_total"] == 4
+        assert view["question"]["value"] is None
+        assert view["themes"] == [] and "themes" not in view["actions"]
+        assert view["participants"][0]["score"] == {"correct": 0, "incorrect": 0}
+        delivery = await service.delivery(first.telegram_user_id, game_id)
+        kinds = [e["kind"] for e in delivery["events"]]
+        assert "question_started" in kinds
+        assert "themes_announced" not in kinds and "question_cost_announced" not in kinds
+        started = next(e for e in delivery["events"] if e["kind"] == "question_started")
+        assert started["parameters"]["total"] == 4
+        assert started["parameters"]["sequence"] == 1
+        round_id = view["question"]["round_id"]
+        # First player wins with two correct answers.
+        await act(service, first, game_id, "buzz", round_id=round_id)
+        await act(service, first, game_id, "answer", round_id=round_id, text="Delivery answer 0")
+        next_question = await flat_progress_until(
+            database, games, game_id, first,
+            lambda v: v["question"] and v["question"]["sequence"] == 2 and "buzz" in v["actions"],
+        )
+        round_id = next_question["question"]["round_id"]
+        await act(service, first, game_id, "buzz", round_id=round_id)
+        result = await act(
+            service, first, game_id, "answer", round_id=round_id, text="Delivery answer 1"
+        )
+        assert result["accepted"]
+        delivery = await service.delivery(first.telegram_user_id, game_id)
+        judged = [e for e in delivery["events"] if e["kind"] == "answer_judged"]
+        assert judged[-1]["parameters"]["count_delta"] == {"correct": 1, "incorrect": 0}
+        assert "score_delta" not in judged[-1]["parameters"]
+        assert judged[-1]["parameters"]["mine"] and judged[-1]["parameters"]["name"]
+        counts = [e for e in delivery["events"] if e["kind"] == "answer_counts_updated"]
+        assert counts[-1]["parameters"]["outcome"] == "won"
+        assert counts[-1]["parameters"]["winning_order"]
+        assert counts[-1]["parameters"]["mine"]
+        # The winner stays a participant/spectator: no buzz, but appeal rights remain.
+        won = await flat_progress_until(
+            database, games, game_id, first,
+            lambda v: v["participants"][0]["outcome"] == "won",
+        )
+        assert won["participants"][0]["active"]
+        assert won["participants"][0]["score"] == {"correct": 2, "incorrect": 0}
+        assert "buzz" not in won["actions"]
+        # Second player loses with one incorrect answer on a later question.
+        live = await flat_progress_until(
+            database, games, game_id, second,
+            lambda v: v["question"] and v["question"]["sequence"] == 3
+            and v["phase"] == "question",
+        )
+        round_id = live["question"]["round_id"]
+        assert live["question"]["accepted_answers"] == []  # secrecy before completion
+        # The winner keeps spectating but buzzing is denied by the live question.
+        denied = await act(service, first, game_id, "buzz", round_id=round_id)
+        assert denied == {"accepted": False, "reason": "outcome_won"}
+        await act(service, second, game_id, "buzz", round_id=round_id)
+        await act(service, second, game_id, "answer", round_id=round_id, text="wrong answer")
+        lost = await service.view(second.telegram_user_id, game_id)
+        assert lost["participants"][1]["outcome"] == "lost"
+        assert lost["participants"][1]["score"] == {"correct": 0, "incorrect": 1}
+        denied = await act(service, second, game_id, "buzz", round_id=round_id)
+        assert denied == {"accepted": False, "reason": "outcome_lost"}
+        # Appeal by the eliminated player, approved by the electorate including the winner.
+        window = await flat_progress_until(
+            database, games, game_id, second, lambda v: "appeal" in v["actions"]
+        )
+        target = window["appeal_targets"][0]
+        await act(
+            service, second, game_id, "appeal",
+            round_id=window["question"]["round_id"], target_id=target["id"],
+        )
+        voting = await service.view(second.telegram_user_id, game_id)
+        assert "vote" in voting["actions"]
+        winner_view = await service.view(first.telegram_user_id, game_id)
+        assert "vote" in winner_view["actions"]  # terminal players keep the electorate
+        appeal_id = voting["appeal"]["id"]
+        await act(service, second, game_id, "vote", appeal_id=appeal_id, approve=True)
+        await act(service, first, game_id, "vote", appeal_id=appeal_id, approve=True)
+        corrected = await service.view(second.telegram_user_id, game_id)
+        assert corrected["participants"][1]["outcome"] is None
+        assert corrected["participants"][1]["score"] == {"correct": 1, "incorrect": 0}
+        delivery = await service.delivery(second.telegram_user_id, game_id)
+        assert any(e["kind"] == "appeal_score_corrected" for e in delivery["events"])
+        # Eligibility is restored without replay: buzzing works on a later question.
+        restored = await flat_progress_until(
+            database, games, game_id, second, lambda v: "buzz" in v["actions"]
+        )
+        assert (
+            await act(
+                service, second, game_id, "buzz",
+                round_id=restored["question"]["round_id"],
+            )
+        )["accepted"]
+        # A wrong answer again eliminates; then the game runs to completion.
+        await act(
+            service, second, game_id, "answer",
+            round_id=restored["question"]["round_id"], text="wrong again",
+        )
+        final = await flat_progress_until(
+            database, games, game_id, first, lambda v: v["status"] == "finalized"
+        )
+        assert final["participants"][0]["place"] == Decimal(1)
+        assert final["participants"][0]["outcome"] == "won"
+        assert final["rating_changes"]
+        delivery = await service.delivery(first.telegram_user_id, game_id)
+        finalized = next(
+            e for e in delivery["events"] if e["kind"] == "game_finalized"
+        )
+        assert finalized["parameters"]["ruleset_key"] == "7o3x"
+        assert all(
+            isinstance(place["score"], dict)
+            for place in finalized["parameters"]["places"]
+        )
+        # Delivery acknowledgement: recording the cursor makes replays empty.
+        await service.record_delivery(
+            first.telegram_user_id, game_id, sequence=final["last_sequence"]
+        )
+        assert (await service.delivery(first.telegram_user_id, game_id))["events"] == []
     finally:
         await database.close()
