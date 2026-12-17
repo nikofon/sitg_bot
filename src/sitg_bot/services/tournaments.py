@@ -172,9 +172,17 @@ def normalize_tournament_policies(
 def ruleset_default_settings(
     ruleset: GameRuleset, default_parameters: dict[str, object]
 ) -> tuple[RulesetParameters, dict[str, object]]:
-    """Validate raw defaults and keep the maximum-themes sentinel in the raw dict."""
+    """Validate raw defaults and keep the maximum-themes sentinel in the raw dict.
+
+    The sentinel exists only for rulesets that own ``theme_count``; for other
+    rulesets the key stays in the raw mapping so strict parameter parsing
+    rejects it instead of silently storing an SI-only field.
+    """
     raw = dict(default_parameters)
-    maximum_themes = raw.get("theme_count") == MAX_THEME_COUNT
+    maximum_themes = (
+        raw.get("theme_count") == MAX_THEME_COUNT
+        and "theme_count" in ruleset.parameter_names
+    )
     if maximum_themes:
         del raw["theme_count"]
     settings = ruleset.parameters(raw)

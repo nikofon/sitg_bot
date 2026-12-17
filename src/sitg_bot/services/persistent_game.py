@@ -565,10 +565,18 @@ class PersistentGameService:
             or mode == "unlimited"
             or (mode == "burnt-only" and fresh_count == 0)
         )
+        ruleset_version = await session.get(
+            GameRulesetVersionRecord, game.game_ruleset_version_id
+        )
         return {
             "id": game.id,
             "status": game.status,
             "phase": game.phase,
+            "ruleset": (
+                {"key": ruleset_version.key, "version": ruleset_version.version}
+                if ruleset_version is not None
+                else None
+            ),
             "participant_count": len(participants),
             "participants": participants,
             "observing": bool(observing),

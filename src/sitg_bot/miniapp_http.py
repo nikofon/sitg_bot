@@ -595,10 +595,14 @@ class MiniAppHttpServer:
         )
         author_match = re.fullmatch(r"/authors/([0-9a-fA-F-]{36})", normalized_path)
         if normalized_path == "/authors" or author_match:
+            author_ruleset = parse_qs(parsed.query).get("ruleset", [None])[-1]
             author_operation = (
                 AuthorProfileOperation(
-                    action=ActionCode.AUTHOR_PROFILE, author_id=UUID(author_match[1])
-                ) if author_match else AuthorCatalogueOperation(action=ActionCode.AUTHOR_CATALOGUE)
+                    action=ActionCode.AUTHOR_PROFILE, author_id=UUID(author_match[1]),
+                    ruleset_key=author_ruleset,
+                ) if author_match else AuthorCatalogueOperation(
+                    action=ActionCode.AUTHOR_CATALOGUE, ruleset_key=author_ruleset,
+                )
             )
             session, result = await self._query(request, author_operation)
             if not result.ok:

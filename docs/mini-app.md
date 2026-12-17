@@ -43,6 +43,12 @@ catalogue, it supports name search and sorting, with filters retained when retur
 Profiles add aggregate SI performance and per-value statistics, without contact details,
 linked players, tournament names, or question content. The read-only gateway operations are
 `authors.catalogue.v1` and `authors.profile.v1`; the existing author-link picker is unchanged.
+Both operations accept an optional `ruleset_key` (route resolution reads a `ruleset` query
+parameter); responses echo the selected `ruleset_key` and the registered descriptor
+`rulesets` list. Author identities are shared, but counts and performance of one ruleset
+never include the other; flat `7o3x` profiles keep the payload shape with an empty
+`by_value` list. The flat selector becomes usable once final integration registers the
+dormant 7o3x descriptor; until then the key is rejected as unknown.
 Metric definitions are in [statistics](data-and-statistics.md).
 Per-value tables scroll horizontally on mobile and omit metric explanations.
 
@@ -58,8 +64,10 @@ players with approval badges, the finalized participant list (classic only), gam
 leaders. The general section includes the tournament registration link (a
 `t.me/<bot>?start=reg_…` URL resolved by the HTTP adapter) whenever registration is open.
 Ladder games list the latest finalized games with per-player scores and links to
-the same game examination as player profiles; classic games browse first-stage and play-off
-stages with group and round selection. Ladder leaders order players by in-tournament rating;
+the same game examination as player profiles; flat 7o3x tournaments additionally expose the
+top-level pinned `ruleset_key` and per-participant `correct_count`/`incorrect_count`/
+`outcome`/`winning_order` instead of treating the retained scalar score as performance.
+Classic games browse first-stage and play-off stages with group and round selection. Ladder leaders order players by in-tournament rating;
 classic leaders switch between first-stage standings and computed play-off final places,
 where the last round keeps its in-game order and players eliminated in a multi-game round
 share `survivors + position - 1.5`.
@@ -155,7 +163,14 @@ alternatives are `starts_desc`, `name_asc`, and `name_desc`.
 **Lobbies:** overview, packet selection, and settings. The overview shows current selections
 and validation warnings, with permission-aware Remove buttons for selected packets.
 Packet cards show author/year metadata, shared fresh-theme counts,
-and playability for all players; observers do not affect freshness/playability. Selected cards
+and playability for all players; observers do not affect freshness/playability.
+Cards also carry `content_schema` and, for flat `7o3x.packet.v1` packets, the real
+`question_count` and `whole_packet_fresh` flag; a flat play unit is the entire packet, so
+flat cards must render question counts/whole-packet freshness instead of the SI fresh/total
+theme counters. The same fields appear on ongoing-lobby cards and
+`tournaments.packets.list.v1` items. Lobby settings render the pinned ruleset's parameter
+descriptors: flat lobbies expose only the win/loss targets and applicable shared
+player/timing settings, and the backend rejects SI-only parameters regardless of UI. Selected cards
 come first. Text and inclusive packet/publication year filters survive refresh, and a sort
 control reorders cards by fresh-theme count (both directions, plus zero-fresh last), name,
 or packet year (unknown years last).
@@ -234,6 +249,14 @@ usernames are visible only to the player themself or platform administrators. Th
 `/players/{player_id}/games/{game_id}` sub-view shows per-theme answer grids (value columns ×
 participant rows, green/red/neutral marks) with theme pagination and a back button; it never
 exposes theme names, question text, or answers, and carries the same `packets` label list.
+With the flat `7o3x` ruleset selected, the profile serves `flat_statistics`
+(games, `won`/`lost`, total correct/incorrect, accuracy) instead of the SI sections, which
+stay `null`; game-card participant rows add `correct_count`, `incorrect_count`, `outcome`,
+and `winning_order` for flat games while their scalar `score` is not a flat performance
+fact. The game examination of a flat game returns the pinned `ruleset` identity, empty
+`themes`, and a `questions` grid ordered by real packet position with
+`correct`/`incorrect`/`neutralized` marks per participant; SI games return
+`questions: null`.
 
 The `/players` directory query supports `order` values `name_asc`, `name_desc`, `rating_asc`,
 `rating_desc`, `games_asc`, and `games_desc`; rating and game counts are the selected
@@ -292,9 +315,11 @@ view responses expose `content_schema`, `ruleset_key` and `ruleset_version`.
 **Ongoing games:** active lobbies and observable games from the viewer's tournaments
 (opened from the player menu's "Ongoing games" button). Lobby cards show the tournament,
 members with roles/readiness, capacity, search state, expiry, and selected packets with
-fresh/total theme counts, plus join-as-player and join-as-observer buttons that reuse the
+fresh/total theme counts (or flat `question_count`/`whole_packet_fresh` for
+`7o3x.packet.v1` packets), plus join-as-player and join-as-observer buttons that reuse the
 invitation join operation and switch Telegram to the lobby context. Game cards show the
-tournament, status/phase, and participants with a watch-as-observer button; observing
+tournament, status/phase, pinned `ruleset` identity, and participants with a
+watch-as-observer button; observing
 rechecks membership, participation, policy, and fresh-content claims and requests
 confirmation before burning fresh content. Joining sends the viewer back to the bot,
 where the full prior game history is replayed durably. The scope covers tournaments the

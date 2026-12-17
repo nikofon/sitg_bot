@@ -33,6 +33,7 @@ from sitg_bot.storage.models import (
 LOGGER = logging.getLogger(__name__)
 
 SI_RULESET_KEY = "si"
+FLAT_RULESET_KEY = "7o3x"
 DEFAULT_RULESET_RATING = 1000.0
 PROFILE_GAME_LIMIT = 20
 RATING_HISTORY_LIMIT = 20
@@ -214,6 +215,7 @@ class PlayerProfileService:
                 },
                 "si_question_stats": None,
                 "si_statistics": None,
+                "flat_statistics": None,
                 "games": [],
             }
             if selected is None:
@@ -235,6 +237,10 @@ class PlayerProfileService:
                 payload["si_statistics"] = await self._si_statistics(
                     session, player_id, selected, [game.id for _, game in results]
                 )
+            elif selected == FLAT_RULESET_KEY:
+                # Flat metrics come from settled result counter facts only; SI
+                # per-value/theme groups and suspicion signals never apply.
+                payload["flat_statistics"] = self._flat_statistics(results)
             payload["games"] = await self._game_summaries(
                 session, viewer_player_id, results[: max(1, game_limit)]
             )
@@ -251,6 +257,10 @@ class PlayerProfileService:
                 raise LookupError("Player has no result in this game")
             tournament = await session.get(TournamentRecord, game.tournament_id)
             assert tournament is not None
+            ruleset_version = await session.get(
+                GameRulesetVersionRecord, game.game_ruleset_version_id
+            )
+            ruleset_key = ruleset_version.key if ruleset_version else None
             visible = await self._tournament_visible(session, tournament, viewer_player_id)
             participants = (await self._participant_summaries(
                 session, (game_id,),
@@ -267,8 +277,94 @@ class PlayerProfileService:
                 "packets": (await self._packet_labels(
                     session, viewer_player_id, (game_id,)
                 ))[game_id],
+                "ruleset": (
+                    {"key": ruleset_version.key, "version": ruleset_version.version}
+                    if ruleset_version is not None
+                    else None
+                ),
                 "themes": await self._theme_grids(session, game_id),
+                "questions": (
+                    await self._flat_question_grid(session, game_id)
+                    if ruleset_key == FLAT_RULESET_KEY
+                    else None
+                ),
             }
+
+    @staticmethod
+    def _flat_statistics(
+        results: list[tuple[GameResultRecord, GameRecord]],
+    ) -> dict[str, object] | None:
+        """Counter-pair aggregates over settled flat results; never mixes SI facts."""
+        scored = [result for result, _ in results if result.correct_count is not None]
+        if not scored:
+            return None
+        correct = sum(int(result.correct_count or 0) for result in scored)
+        incorrect = sum(int(result.incorrect_count or 0) for result in scored)
+        answers = correct + incorrect
+        won = sum(1 for result in scored if result.outcome == "won")
+        lost = sum(1 for result in scored if result.outcome == "lost")
+        return {
+            "games": len(scored),
+            "won": won,
+            "lost": lost,
+            "correct": correct,
+            "incorrect": incorrect,
+            "accuracy": round(correct * 100 / answers, 1) if answers else None,
+        }
+
+    @staticmethod
+    async def _flat_question_grid(
+        session: AsyncSession, game_id: UUID
+    ) -> list[dict[str, object]]:
+        """Ordered per-question answer marks of one flat game.
+
+        Mirrors the SI theme grid's privacy: participant answer marks and real
+        packet positions only, never question text, answers or theme names.
+        Explicitly neutralized attempts count neither correct nor incorrect.
+        """
+        round_rows = (
+            await session.execute(
+                select(
+                    QuestionRoundRecord.id,
+                    QuestionRoundRecord.sequence,
+                    QuestionRoundRecord.source_position,
+                ).where(
+                    QuestionRoundRecord.game_id == game_id,
+                    QuestionRoundRecord.status != "invalidated",
+                ).order_by(QuestionRoundRecord.sequence)
+            )
+        ).all()
+        if not round_rows:
+            return []
+        attempt_rows = (
+            await session.execute(
+                select(
+                    AnswerAttemptRecord.round_id,
+                    AnswerAttemptRecord.participant_id,
+                    AnswerAttemptRecord.final_correct,
+                    AnswerAttemptRecord.neutralized,
+                )
+                .join(
+                    GameParticipantRecord,
+                    GameParticipantRecord.id == AnswerAttemptRecord.participant_id,
+                )
+                .where(GameParticipantRecord.game_id == game_id)
+            )
+        ).all()
+        answers: dict[UUID, dict[UUID, str]] = {}
+        for round_id, participant_id, final_correct, neutralized in attempt_rows:
+            mark = "neutralized" if neutralized else (
+                "correct" if final_correct else "incorrect"
+            )
+            answers.setdefault(round_id, {})[participant_id] = mark
+        return [
+            {
+                "index": sequence,
+                "position": source_position if source_position is not None else sequence,
+                "answers": answers.get(round_id, {}),
+            }
+            for round_id, sequence, source_position in round_rows
+        ]
 
     async def resolve_reference(self, reference: str) -> dict[str, object]:
         """Resolve a profile reference: a player UUID or an @-prefixed Telegram username."""
@@ -700,6 +796,21 @@ class PlayerProfileService:
         # game was finalized; current ratings are never substituted. The ruleset
         # ledger carries the global rating and the tournament ledger the scoped
         # one, so the join keys are already that game's ruleset and tournament.
+        flat_game_ids = set(
+            (
+                await session.execute(
+                    select(GameRecord.id)
+                    .join(
+                        GameRulesetVersionRecord,
+                        GameRulesetVersionRecord.id == GameRecord.game_ruleset_version_id,
+                    )
+                    .where(
+                        GameRecord.id.in_(set(game_ids)),
+                        GameRulesetVersionRecord.key == FLAT_RULESET_KEY,
+                    )
+                )
+            ).scalars()
+        )
         rows = (
             await session.execute(
                 select(
@@ -741,6 +852,17 @@ class PlayerProfileService:
                     float(ruleset_after) if ruleset_after is not None else None
                 ),
             }
+            if participant.game_id in flat_game_ids:
+                # Flat performance is the counter pair and early outcome; the
+                # retained scalar score column is not a flat performance fact.
+                summary.update(
+                    {
+                        "correct_count": participant.correct_count,
+                        "incorrect_count": participant.incorrect_count,
+                        "outcome": participant.outcome,
+                        "winning_order": participant.winning_order,
+                    }
+                )
             if participant.game_id in tournament_rating_game_ids:
                 summary["tournament_rating_after"] = (
                     float(tournament_after) if tournament_after is not None else None

@@ -22,6 +22,7 @@ from sitg_bot.domain.game_rulesets import (
     ValidationViolation,
 )
 from sitg_bot.domain.game_settings import MAX_THEME_COUNT
+from sitg_bot.domain.packet import FLAT_PACKET_SCHEMA
 from sitg_bot.domain.rating import DEFAULT_CONFIDENCE_MODEL_KEY, confidence_model
 from sitg_bot.services.author_exposure import lock_author_exposure
 from sitg_bot.services.classic import ClassicService, is_chair
@@ -40,6 +41,7 @@ from sitg_bot.services.tournaments import (
     TournamentService,
 )
 from sitg_bot.storage.authorship import packet_author_ids, packet_author_rows
+from sitg_bot.storage.content import flat_question_counts
 from sitg_bot.storage.database import Database
 from sitg_bot.storage.models import (
     AuthorRecord,
@@ -117,6 +119,17 @@ class PacketSuggestion:
     authors: tuple[str, ...] = ()
     playable_for_all: bool = False
     blocked: bool = False
+    # Content identity and real question counts. A flat play unit is the entire
+    # packet, so its 0/1 unit counts must never be presented as question counts.
+    content_schema: str | None = None
+    question_count: int | None = None
+
+    @property
+    def whole_packet_fresh(self) -> bool | None:
+        """Flat whole-packet freshness; None for rulesets with partial units."""
+        if self.content_schema != FLAT_PACKET_SCHEMA:
+            return None
+        return self.fresh_play_unit_count == 1 and self.total_play_unit_count == 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -2266,6 +2279,9 @@ class InvitationMatchmakingService:
                                 "fresh_play_unit_count": packet.fresh_play_unit_count,
                                 "total_play_unit_count": packet.total_play_unit_count,
                                 "playable_for_all": packet.playable_for_all,
+                                "content_schema": packet.content_schema,
+                                "question_count": packet.question_count,
+                                "whole_packet_fresh": packet.whole_packet_fresh,
                             }
                             for packet in snapshot.selected_packets
                         ],
@@ -2541,6 +2557,9 @@ class InvitationMatchmakingService:
                     ):
                         playable_for_all = False
                         break
+        question_count = None
+        if version.content_schema == FLAT_PACKET_SCHEMA:
+            question_count = (await flat_question_counts(session, [version.id])).get(version.id)
         return PacketSuggestion(
             packet_id=selection.packet_id,
             packet_version_id=version.id,
@@ -2556,6 +2575,8 @@ class InvitationMatchmakingService:
             ),
             authors=tuple(author.display_name for author in authors),
             playable_for_all=playable_for_all,
+            content_schema=version.content_schema,
+            question_count=question_count,
         )
 
     async def _lobby_parameters(

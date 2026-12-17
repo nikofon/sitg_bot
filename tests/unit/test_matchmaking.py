@@ -589,6 +589,7 @@ def _packet_listing_service(*, type_key="ladder", theme_count=1):
     )
     versions = [SimpleNamespace(
         id=UUID(int=10 + index), name=name, lead_author_id=None, year=None, published_at=None,
+        content_schema="si.packet.v1",
     ) for index, name in enumerate(("Zulu", "Alpha", "Hidden"))]
     assignments = [SimpleNamespace(
         id=UUID(int=20 + index), adopted_version_id=version.id,

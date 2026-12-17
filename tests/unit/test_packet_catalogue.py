@@ -25,6 +25,7 @@ async def test_tournament_pages_filter_before_freshness_and_recheck_permissions(
     versions = {assignment.id: SimpleNamespace(
         id=UUID(int=i + 300), name="Other" if i in (0, 30) else f"Match {i}",
         year=2020, published_at=datetime(2024, 1, 1, tzinfo=UTC), lead_author_id=None,
+        content_schema="si.packet.v1",
     ) for i, assignment in enumerate(assignments)}
     membership = SimpleNamespace(status="active")
     allowed = {"discoverable": True, "playable": True}

@@ -459,6 +459,18 @@ class AdminManagementService:
                 "active": participant.active,
                 "is_chair": participant.is_chair,
                 "abandoned_at": participant.abandoned_at,
+                # Flat counter facts; SI participants keep their scalar score as
+                # the only performance fact (their counters stay at zero defaults).
+                **(
+                    {
+                        "correct_count": participant.correct_count,
+                        "incorrect_count": participant.incorrect_count,
+                        "outcome": participant.outcome,
+                        "winning_order": participant.winning_order,
+                    }
+                    if ruleset_version.key == "7o3x"
+                    else {}
+                ),
             }
             for participant, player in await session.execute(
                 select(GameParticipantRecord, PlayerRecord)

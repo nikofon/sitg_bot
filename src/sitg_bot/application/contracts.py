@@ -252,11 +252,14 @@ class NavigationTournamentSetOperation(ContractModel):
 
 class AuthorCatalogueOperation(ContractModel):
     action: Literal[ActionCode.AUTHOR_CATALOGUE]
+    # Optional registered descriptor key; statistics never mix rulesets.
+    ruleset_key: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class AuthorProfileOperation(ContractModel):
     action: Literal[ActionCode.AUTHOR_PROFILE]
     author_id: UUID
+    ruleset_key: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class AuthorsSearchOperation(ContractModel):
