@@ -694,6 +694,7 @@ export const ru: Record<MessageKey, string> = {
   "packet_editor.question": "Вопрос",
   "packet_editor.author": "Автор",
   "packet_editor.coauthors": "Авторы (по одному в строке; пустое поле вопроса наследует авторов темы)",
+  "packet_editor.coauthors_flat": "Авторы (по одному в строке)",
   "packet_editor.value": "Стоимость",
   "packet_editor.form": "Форма",
   "packet_editor.text": "Текст",

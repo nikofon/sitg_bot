@@ -509,7 +509,9 @@ export class MiniAppShell {
     };
     let themeIndex = 0;
     const form = element("form", { className: "settings-form packet-editor" }) as HTMLFormElement;
-    const label = (field: string): string => this.i18n.t(`packet_editor.${field === "authors" ? "coauthors" : field}` as MessageKey);
+    const label = (field: string): string => this.i18n.t((field === "authors"
+      ? (flat ? "packet_editor.coauthors_flat" : "packet_editor.coauthors")
+      : `packet_editor.${field}`) as MessageKey);
     const authorNames = (value: string): string[] => value.split(/\n/)
       .map((name) => name.trim().replace(/\s+/g, " ")).filter(Boolean);
     const valueAt = (source: unknown, path: string): unknown => path.split(".").reduce<unknown>(

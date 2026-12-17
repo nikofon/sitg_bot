@@ -692,6 +692,7 @@ export const en = {
   "packet_editor.question": "Question",
   "packet_editor.author": "Author",
   "packet_editor.coauthors": "Authors (one per line; leave question authors empty to inherit theme authors)",
+  "packet_editor.coauthors_flat": "Authors (one per line)",
   "packet_editor.value": "Value",
   "packet_editor.form": "Form",
   "packet_editor.text": "Text",
