@@ -4,6 +4,43 @@ import { ApiClient } from "./api/client";
 import { MiniAppShell } from "./app";
 import type { MiniAppPlatform } from "./platform/telegram";
 import { Router } from "./routing/router";
+import { I18n } from "./i18n";
+import type { MessageKey } from "./i18n/en";
+
+const timingNames = [
+  "ready_delay", "message_delay", "game_start_to_first_theme_delay",
+  "theme_to_first_question_delay", "theme_author_to_commentary_delay",
+  "theme_commentary_to_question_delay", "question_cost_announcement_delay",
+  "question_token_delay", "buzz_timer_countdown_delay", "buzz_timeout", "answer_timeout",
+  "between_questions_delay", "last_question_to_theme_complete_delay",
+  "theme_complete_to_scoreboard_delay", "between_themes_delay",
+];
+
+const timingDescriptors = timingNames.map((name) => ({
+  name, value: 1, value_type: "number", options: [],
+  description_key: `ruleset.si.${name}.description`,
+}));
+
+function expectTimingControls(root: HTMLElement, locale: "en" | "ru"): void {
+  const i18n = new I18n(locale);
+  for (const name of timingNames) {
+    const control = root.querySelector<HTMLInputElement>(`[name="setting:${name}"]`)!;
+    expect(control).not.toBeNull();
+    expect(control.type).toBe("number");
+    expect(control.step).toBe("any");
+    expect(control.closest(".descriptor-category-group")?.querySelector("h3")?.textContent)
+      .toBe(i18n.t(name === "question_token_delay"
+        ? "settings.category.question_appearance" : "settings.category.timings"));
+    const label = i18n.t(`setting.${name}.label` as MessageKey);
+    const description = i18n.t(`ruleset.si.${name}.description` as MessageKey);
+    expect(label).toBeTruthy();
+    expect(description).toBeTruthy();
+    const panel = control.closest(".descriptor-panel")!;
+    expect(panel.querySelector("h3")?.textContent).toBe(label);
+    expect(panel.querySelector(".field-help")?.textContent).toBe(description);
+    expect(panel.querySelector(".setting-demo")).not.toBeNull();
+  }
+}
 
 function response(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -51,12 +88,12 @@ describe("MiniAppShell", () => {
     ],
   };
 
-  function lobbyShell(section: string, overrides: Record<string, unknown> = {}) {
+  function lobbyShell(section: string, overrides: Record<string, unknown> = {}, locale: "en" | "ru" = "en") {
     window.history.replaceState({}, "", `/lobbies/ref?section=${section}`);
     const resource = structuredClone(lobby);
     Object.assign(resource, structuredClone(overrides));
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async (url, options) => {
-      if (String(url).endsWith("/session")) return response({ csrf_token: "csrf-test-token", expires_at: "2099-01-01T00:00:00Z", locale: "en" });
+      if (String(url).endsWith("/session")) return response({ csrf_token: "csrf-test-token", expires_at: "2099-01-01T00:00:00Z", locale });
       if (String(url).endsWith("/packet-select")) {
         const { packet_id } = JSON.parse(String(options?.body));
         resource.selected_packets.push(resource.packet_suggestions.find((packet) => packet.packet_id === packet_id)!);
@@ -87,7 +124,7 @@ describe("MiniAppShell", () => {
         packet.fresh_play_unit_count = 0;
         return response({ blocked: true });
       }
-      return response({ locale: "en", authorization: { allowed: true },
+      return response({ locale, authorization: { allowed: true },
         resource: { ...resource, packet_suggestions: [] } });
     });
     const root = document.createElement("div");
@@ -603,7 +640,7 @@ describe("MiniAppShell", () => {
     const input = root.querySelector<HTMLInputElement>('input[name="setting:theme_count"]')!;
     expect(input.type).toBe("number");
     expect(root.querySelector('input[name="setting:ready_delay"]')).toBeNull();
-    expect(root.textContent).toContain("Ready delay");
+    expect(root.textContent).toContain("Game start countdown");
     input.value = "4";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
@@ -711,6 +748,63 @@ describe("MiniAppShell", () => {
     });
   });
 
+  it.each(["en", "ru"] as const)("exposes every lobby timing control with %s labels and saves fractional delays", async (locale) => {
+    const { root, fetcher } = lobbyShell("settings", {
+      settings: Object.fromEntries(timingNames.map((name) => [name, 1])),
+      mutable_parameters: timingNames,
+      setting_descriptors: timingDescriptors,
+    }, locale);
+    await vi.waitFor(() => expect(root.querySelector('[name="setting:question_cost_announcement_delay"]')).not.toBeNull());
+    expectTimingControls(root, locale);
+    for (const name of ["question_cost_announcement_delay", "theme_author_to_commentary_delay"]) {
+      const control = root.querySelector<HTMLInputElement>(`[name="setting:${name}"]`)!;
+      control.value = "2.5";
+      control.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    root.querySelector("form.settings-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).endsWith("/settings"))).toBe(true));
+    const call = fetcher.mock.calls.find(([url]) => String(url).endsWith("/settings"));
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({ expected_version: 7, changes: {
+      question_cost_announcement_delay: 2.5, theme_author_to_commentary_delay: 2.5,
+    } });
+  });
+
+  it.each(["en", "ru"] as const)("exposes every tournament timing control with %s labels", async (locale) => {
+    window.history.replaceState({}, "", "/manager/tournaments/ref/settings");
+    const resource = {
+      kind: "manager_settings", state: "ready", settings_version: 4, finalized_at: null,
+      available_actions: ["update_metadata"], policies: {},
+      default_parameters: Object.fromEntries(timingNames.map((name) => [name, 1])),
+      setting_descriptors: timingDescriptors, policy_descriptors: [],
+      player_mutable_parameters: timingNames, author_names: [], authors: [], registration_requirements: [],
+      type_options: ["ladder"], ruleset_options: ["si"], registration_enabled: false,
+      ignore_late_registrations: false, packet_assignment_count: 0, membership_count: 0,
+      manager_count: 1, classic: null,
+      tournament: { id: "cup", name: "Cup", slug: "cup", description: "", status: "active",
+        type_key: "ladder", ruleset_key: "si", visibility: "public", language: locale,
+        payment_type: "free", pricing_plans: [], authors: [] },
+    };
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+      if (String(url).endsWith("/session")) return response({ csrf_token: "csrf-test-token", expires_at: "2099-01-01", locale });
+      return response({ locale, authorization: { allowed: true }, resource });
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    shell = new MiniAppShell(root, new ApiClient("signed-init-data", fetcher), new Router(), new FakePlatform(), false);
+    shell.start();
+    await vi.waitFor(() => expect(root.querySelector('[name="setting:question_cost_announcement_delay"]')).not.toBeNull());
+    expectTimingControls(root, locale);
+    const control = root.querySelector<HTMLInputElement>('[name="setting:theme_commentary_to_question_delay"]')!;
+    control.value = "1.25";
+    root.querySelector("form.settings-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(fetcher.mock.calls.some(([url, options]) =>
+      String(url).endsWith("/settings") && options?.method === "POST")).toBe(true));
+    const call = fetcher.mock.calls.find(([url, options]) =>
+      String(url).endsWith("/settings") && options?.method === "POST");
+    expect(JSON.parse(String(call?.[1]?.body)).default_parameters)
+      .toMatchObject({ theme_commentary_to_question_delay: 1.25 });
+  });
+
   it("shows the maximum-themes sentinel as a fixed value without edit controls", async () => {
     const { root } = lobbyShell("settings", {
       settings: { theme_count: "max", ready_delay: 1 },
@@ -796,7 +890,7 @@ describe("MiniAppShell", () => {
     expect(remove.textContent).toBe("Remove");
     const packetButtons = root.querySelectorAll<HTMLButtonElement>(".lobby-packet-card button");
     expect([...packetButtons].slice(1).every((button) => button.textContent === "Block")).toBe(true);
-    expect(root.textContent).toContain("Ready delay");
+    expect(root.textContent).toContain("Game start countdown");
     expect(root.querySelector('[role="alert"]')?.textContent).toContain("Not enough themes");
     expect(root.querySelector(".lobby-overview")?.lastElementChild?.getAttribute("role")).toBe("alert");
     const overview = root.querySelector(".lobby-overview");

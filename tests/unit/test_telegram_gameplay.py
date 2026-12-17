@@ -37,6 +37,7 @@ from sitg_bot.bot.presenters.game import (
     start_message,
 )
 from sitg_bot.bot.presenters.render import telegram_keyboard
+from sitg_bot.domain.game_settings import GameSettings
 
 GAME = str(UUID(int=1))
 ROUND = str(UUID(int=5))
@@ -232,6 +233,154 @@ def fixture(snapshot=None):
     )
     delivery = GameDelivery(bot, LocalizationService(), protocol, None)
     return bot, protocol, delivery
+
+
+@pytest.mark.parametrize("delay", [0, 1.25])
+async def test_cost_delivery_delay_survives_backlog_restart_and_cursor_retry(monkeypatch, delay):
+    now = 1000.0
+    monkeypatch.setattr("sitg_bot.bot.game_delivery.time.time", lambda: now)
+    bot, protocol, delivery = fixture(view(
+        timing_settings={"question_cost_announcement_delay": delay},
+    ))
+    protocol.events = [
+        event(1, "question_cost_announced", round_id=ROUND, theme="Theme", value=10),
+        event(2, "question_token_revealed", round_id=ROUND, text="Question text"),
+    ]
+    if delay:
+        with pytest.raises(RetryableDeliveryError):
+            await delivery.sync(42, GAME)
+        assert bot.send_message.await_count == 1
+        # Replay the cost event as if its cursor update failed after sending.
+        protocol.sequence = 0
+        now += 1
+        restarted = GameDelivery(bot, LocalizationService(), protocol, None)
+        with pytest.raises(RetryableDeliveryError):
+            await restarted.sync(42, GAME)
+        assert bot.send_message.await_count == 1
+        now += 0.25
+        await restarted.sync(42, GAME)
+    else:
+        await delivery.sync(42, GAME)
+    assert protocol.sequence == 2
+    assert bot.send_message.await_count == 2
+
+
+@pytest.mark.parametrize(
+    "source,target,setting",
+    [
+        ("ready_countdown", "game_started", "ready_delay"),
+        ("themes_announced", "theme_started", "game_start_to_first_theme_delay"),
+        ("theme_started", "theme_commentary_announced", "theme_author_to_commentary_delay"),
+        ("theme_started", "question_cost_announced", "theme_to_first_question_delay"),
+        ("theme_commentary_announced", "question_cost_announced",
+         "theme_commentary_to_question_delay"),
+        ("question_completed", "question_cost_announced", "between_questions_delay"),
+        ("question_completed", "theme_completed", "last_question_to_theme_complete_delay"),
+        ("theme_completed", "scoreboard", "theme_complete_to_scoreboard_delay"),
+        ("scoreboard", "theme_started", "between_themes_delay"),
+        ("scoreboard", "game_completed", "message_delay"),
+        ("question_token_revealed", "question_token_revealed", "question_token_delay"),
+    ],
+)
+async def test_scheduled_message_delays_start_after_delivery(monkeypatch, source, target, setting):
+    now = 1000.0
+    monkeypatch.setattr("sitg_bot.bot.game_delivery.time.time", lambda: now)
+    bot, protocol, delivery = fixture(view(timing_settings={setting: 2.5}))
+    params = dict(
+        round_id=ROUND, theme="Theme", value=10, name="Theme", position=1,
+        commentary="Commentary", text="Question", answer="Answer", author="Author",
+        themes=[{"name": "Theme"}], players=[], reason="theme_completed",
+    )
+    protocol.events = [event(1, source, **params)]
+    await delivery.sync(42, GAME)
+    calls = bot.send_message.await_count + bot.edit_message_text.await_count
+    protocol.events.append(event(2, target, **{**params, "text": "More question"}))
+    with pytest.raises(RetryableDeliveryError):
+        await delivery.sync(42, GAME)
+    assert protocol.sequence == 1
+    assert bot.send_message.await_count + bot.edit_message_text.await_count == calls
+    now += 2.5
+    restarted = GameDelivery(bot, LocalizationService(), protocol, None)
+    await restarted.sync(42, GAME)
+    assert protocol.sequence == 2
+
+
+async def test_cost_delay_starts_after_slow_telegram_send(monkeypatch):
+    now = 1000.0
+    monkeypatch.setattr("sitg_bot.bot.game_delivery.time.time", lambda: now)
+    bot, protocol, delivery = fixture(view(
+        timing_settings={"question_cost_announcement_delay": 1},
+    ))
+    send = bot.send_message.side_effect
+
+    async def slow_send(*args, **kwargs):
+        nonlocal now
+        now += 5
+        return await send(*args, **kwargs)
+
+    bot.send_message.side_effect = slow_send
+    protocol.events = [
+        event(1, "question_cost_announced", round_id=ROUND, theme="Theme", value=10),
+        event(2, "question_token_revealed", round_id=ROUND, text="Question text"),
+    ]
+    with pytest.raises(RetryableDeliveryError):
+        await delivery.sync(42, GAME)
+    assert bot.send_message.await_count == 1
+    now += 1
+    await delivery.sync(42, GAME)
+    assert bot.send_message.await_count == 2
+
+
+async def test_outbox_delivery_stops_at_its_sequence_and_coalesces_reveal_backlog(monkeypatch):
+    now = 1000.0
+    monkeypatch.setattr("sitg_bot.bot.game_delivery.time.time", lambda: now)
+    bot, protocol, delivery = fixture(view(
+        timing_settings={"question_cost_announcement_delay": 1},
+    ))
+    protocol.events = [
+        event(1, "question_cost_announced", round_id=ROUND, theme="Theme", value=10),
+        event(2, "question_token_revealed", round_id=ROUND, text="First"),
+        event(3, "question_token_revealed", round_id=ROUND, text="First second"),
+    ]
+    payload = {"recipient_telegram_user_id": 42, "game_id": GAME, "sequence": 1}
+    await delivery(payload)
+    assert protocol.sequence == 1
+    with pytest.raises(RetryableDeliveryError):
+        await delivery({**payload, "sequence": 2})
+    now += 1
+    await delivery({**payload, "sequence": 2})
+    assert protocol.sequence == 3
+    assert bot.send_message.await_args.args[1] == "First second"
+    assert bot.send_message.await_count == 2
+
+
+async def test_reconnect_cost_delay_survives_restart(monkeypatch):
+    now = 1000.0
+    monkeypatch.setattr("sitg_bot.bot.game_delivery.time.time", lambda: now)
+    question = {
+        "round_id": ROUND, "text": "Visible question", "value": 10,
+        "accepted_buzzer_id": None, "revealed_answer": None,
+    }
+    bot, protocol, delivery = fixture(view(
+        question=question, timing_settings={"question_cost_announcement_delay": 1},
+    ))
+    protocol.events = [event(1, "player_reconnected", mine=True)]
+    with pytest.raises(RetryableDeliveryError):
+        await delivery.sync(42, GAME)
+    assert bot.send_message.await_count == 2
+    now += 1
+    restarted = GameDelivery(bot, LocalizationService(), protocol, None)
+    await restarted.sync(42, GAME)
+    assert bot.send_message.await_count == 3
+    assert bot.send_message.await_args.args[1] == question["text"]
+
+
+@pytest.mark.parametrize("locale", ["en", "ru"])
+def test_all_timing_settings_have_bot_labels(locale):
+    localization = LocalizationService()
+    for name in GameSettings.__dataclass_fields__:
+        if name.endswith(("_delay", "_timeout")):
+            assert localization.text(f"lobby.setting.{name}", locale).strip()
 
 
 @pytest.mark.parametrize("locale", ["en", "ru"])

@@ -24,6 +24,36 @@ from sitg_bot.bot.presenters.models import InlineKeyboardModel, MessageModel
 from sitg_bot.bot.presenters.players import player_name
 from sitg_bot.bot.presenters.render import DISABLED_LINK_PREVIEW, telegram_keyboard
 
+# Match the persisted game progression, while measuring gaps from Telegram delivery.
+FLOW_DELAYS = {
+    "ready_countdown": {"game_started": "ready_delay"},
+    "themes_announced": {"theme_started": "game_start_to_first_theme_delay"},
+    "theme_started": {
+        "theme_commentary_announced": "theme_author_to_commentary_delay",
+        "question_cost_announced": "theme_to_first_question_delay",
+    },
+    "theme_commentary_announced": {
+        "question_cost_announced": "theme_commentary_to_question_delay",
+    },
+    "question_cost_announced": {
+        kind: "question_cost_announcement_delay"
+        for kind in (
+            "question_token_revealed", "player_buzzed", "answer_judged", "question_completed",
+        )
+    },
+    "question_token_revealed": {"question_token_revealed": "question_token_delay"},
+    "question_completed": {
+        "question_cost_announced": "between_questions_delay",
+        "theme_completed": "last_question_to_theme_complete_delay",
+    },
+    "theme_completed": {"scoreboard": "theme_complete_to_scoreboard_delay"},
+    "scoreboard": {
+        "theme_started": "between_themes_delay",
+        "game_completed": "message_delay",
+        "game_finalized": "message_delay",
+    },
+}
+
 
 class GameDelivery:
     def __init__(self, bot, localization, protocol, references, bot_username=None):
@@ -90,7 +120,7 @@ class GameDelivery:
                 link_preview_options=DISABLED_LINK_PREVIEW,
             )
             ids = [sent.message_id]
-        value = {**entry, **metadata, "ids": ids, "digest": digest}
+        value = {**entry, **metadata, "ids": ids, "digest": digest, "delivered_at": time.time()}
         messages[key] = value
         await self.record(chat, game, key=key, value=value)
         return ids[0]
@@ -128,7 +158,10 @@ class GameDelivery:
 
     async def __call__(self, payload):
         try:
-            await self.sync(int(payload["recipient_telegram_user_id"]), str(payload["game_id"]))
+            await self.sync(
+                int(payload["recipient_telegram_user_id"]), str(payload["game_id"]),
+                through_sequence=payload.get("sequence"),
+            )
         except TelegramRetryAfter as error:
             raise RetryableDeliveryError(
                 "Telegram flood wait", retry_after_seconds=int(error.retry_after)
@@ -141,7 +174,7 @@ class GameDelivery:
             )
             raise TerminalDeliveryError("Telegram chat is unavailable") from error
 
-    async def sync(self, chat, game):
+    async def sync(self, chat, game, *, through_sequence=None):
         async with self.locks[chat]:
             while True:
                 delivery = await self.protocol.request(
@@ -155,6 +188,16 @@ class GameDelivery:
                 index = 0
                 while index < len(events):
                     event = events[index]
+                    # A queued notification owns its own cursor range. Do not spend
+                    # its retry budget replaying every later timed transition.
+                    if through_sequence is not None and event["sequence"] > through_sequence:
+                        return
+                    timing = messages.get("_flow_delays", {}).get(event["kind"], {})
+                    remaining = timing.get("until", 0) - time.time()
+                    if event["sequence"] > timing.get("sequence", 0) and remaining > 0:
+                        raise RetryableDeliveryError(
+                            "Game message delay", retry_after_seconds=math.ceil(remaining)
+                        )
                     pause = messages.get("_appeal_delay", {})
                     remaining = pause.get("until", 0) - time.time()
                     if event["sequence"] > pause.get("sequence", 0) and remaining > 0:
@@ -177,13 +220,16 @@ class GameDelivery:
                             index += 1
                             continue
                     await self._event(chat, str(game), messages, view, event)
+                    await self._record_delays(chat, game, messages, view, event)
                     if (
                         event["kind"] in {"appeal_resolved", "appeal_escalated"}
                         and pause.get("sequence") != event["sequence"]
                     ):
                         pause = {
                             "sequence": event["sequence"],
-                            "until": time.time() + view["message_delay"],
+                            "until": messages[f"event:{event['sequence']}"]
+                            .get("delivered_at", time.time())
+                            + view["message_delay"],
                         }
                         await self.record(chat, game, key="_appeal_delay", value=pause)
                         messages["_appeal_delay"] = pause
@@ -191,6 +237,33 @@ class GameDelivery:
                     index += 1
                 if len(events) < 100:
                     return
+
+    async def _record_delays(self, chat, game, messages, view, event):
+        kind, params = event["kind"], event["parameters"]
+        targets = FLOW_DELAYS.get(kind)
+        if not targets or (kind == "scoreboard" and params.get("reason") != "theme_completed"):
+            return
+        key = "start" if kind == "ready_countdown" else f"event:{event['sequence']}"
+        prefix = (
+            f"question:{params['round_id']}:"
+            if kind == "question_token_revealed" else key + ":"
+        )
+        delivered_at = max(
+            (entry.get("delivered_at", 0) for name, entry in messages.items()
+             if name == key or name.startswith(prefix)),
+            default=0,
+        )
+        if not delivered_at:
+            return
+        timings = dict(messages.get("_flow_delays", {}))
+        settings = view.get("timing_settings", {})
+        for target, setting in targets.items():
+            timings[target] = {
+                "sequence": event["sequence"],
+                "until": delivered_at + settings.get(setting, 0),
+            }
+        await self.record(chat, game, key="_flow_delays", value=timings)
+        messages["_flow_delays"] = timings
 
     async def _event(self, chat, game, messages, view, event):
         locale = view["locale"]
@@ -457,6 +530,15 @@ class GameDelivery:
                         )
                     ),
                 )
+                remaining = (
+                    messages[key + ":cost"].get("delivered_at", 0)
+                    + view.get("timing_settings", {}).get("question_cost_announcement_delay", 0)
+                    - time.time()
+                )
+                if remaining > 0:
+                    raise RetryableDeliveryError(
+                        "Reconnection question cost delay", retry_after_seconds=math.ceil(remaining)
+                    )
                 await self._question(
                     chat,
                     game,

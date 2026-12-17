@@ -19,7 +19,10 @@ describe("announcementTokens", () => {
 
 describe("MESSAGE_FLOW_SETTINGS", () => {
   it("covers message pacing options only", () => {
-    for (const name of ["ready_delay", "message_delay", "question_token_delay", "buzz_timeout"]) {
+    for (const name of [
+      "ready_delay", "message_delay", "question_token_delay", "buzz_timeout",
+      "theme_author_to_commentary_delay", "theme_commentary_to_question_delay",
+    ]) {
       expect(MESSAGE_FLOW_SETTINGS.has(name)).toBe(true);
     }
     for (const name of ["theme_count", "question_values", "pausing_allowed", "minus_multiplier"]) {
@@ -33,6 +36,24 @@ describe("createSettingDemo", () => {
     root.querySelectorAll(".setting-demo-message"),
     (node) => node.textContent ?? "",
   );
+
+  it.each([
+    ["theme_author_to_commentary_delay", "setting_demo.msg.theme1", "setting_demo.msg.theme_commentary"],
+    ["theme_commentary_to_question_delay", "setting_demo.msg.theme_commentary", "setting_demo.msg.cost1"],
+    ["question_cost_announcement_delay", "setting_demo.msg.cost1", "setting_demo.question_text"],
+  ] as const)("previews %s in game order", (name, before, after) => {
+    vi.useFakeTimers();
+    const i18n = new I18n("en");
+    const demo = createSettingDemo(name, () => ({ [name]: 2 }), i18n);
+    document.body.append(demo.root);
+    demo.restart();
+    expect(messages(demo.root)).toEqual([i18n.t(before)]);
+    vi.advanceTimersByTime(1_900);
+    expect(messages(demo.root)).toHaveLength(1);
+    vi.advanceTimersByTime(200);
+    expect(messages(demo.root)).toEqual([i18n.t(before), i18n.t(after)]);
+    demo.stop();
+  });
 
   it("plays messages with the configured spacing and marks the focused delay", () => {
     vi.useFakeTimers();

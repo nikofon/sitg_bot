@@ -36,7 +36,6 @@ from sitg_bot.storage.models import (
     TournamentRecord,
 )
 
-
 TERMINAL_GAME_STATUSES = (
     "completed",
     "finalized",
@@ -565,6 +564,7 @@ class TelegramGameService:
                         )
                     )).all())
                     params = {
+                        "reason": params.get("reason"),
                         "players": [
                             {
                                 "name": p["display_name"], "score": p["score"],
@@ -1023,6 +1023,10 @@ class TelegramGameService:
             "buzz_deadline": snapshot.buzz_deadline,
             "progression_deadline": snapshot.progression_deadline,
             "message_delay": snapshot.settings.message_delay,
+            "timing_settings": {
+                name: value for name, value in snapshot.settings.to_dict().items()
+                if name.endswith(("_delay", "_timeout"))
+            },
             "rating_pending": snapshot.rating_pending,
             "rating_changes": [
                 {key: change[key] for key in ("player_id", "scope", "before", "after", "delta")}

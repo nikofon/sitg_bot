@@ -17,6 +17,7 @@ from sitg_bot.domain.game_deadlines import (
     FINISHED_GAME_CLOSURE_TIMEOUT,
     PAUSED_GAME_INACTIVITY_TIMEOUT,
 )
+from sitg_bot.domain.game_settings import GameSettings
 from sitg_bot.domain.packet import Question
 from sitg_bot.services.matchmaking import InvitationMatchmakingService
 from sitg_bot.services.navigation import TelegramNavigationService
@@ -1016,5 +1017,20 @@ async def test_theme_commentary_is_announced_between_theme_and_first_question(da
         payload = events[commentary]["payload"]
         assert payload["commentary"] == "Integration theme commentary"
         assert payload["name"] == "Theme"
+        delivery = await service.delivery(fixture.inputs[0].telegram_user_id, game_id)
+        async with database.sessions() as session:
+            game = await session.get(GameRecord, game_id)
+            expected = GameSettings.from_mapping(game.assignment_plan["parameters"])
+        assert delivery["view"]["timing_settings"] == {
+            name: value for name, value in expected.to_dict().items()
+            if name.endswith(("_delay", "_timeout"))
+        }
+        await progress_until(
+            database, game_id, fixture.inputs[0], lambda v: v["status"] == "finalized"
+        )
+        delivery = await service.delivery(fixture.inputs[0].telegram_user_id, game_id)
+        scoreboards = [e for e in delivery["events"] if e["kind"] == "scoreboard"]
+        assert scoreboards
+        assert scoreboards[-1]["parameters"]["reason"] == "theme_completed"
     finally:
         await database.close()

@@ -8,6 +8,8 @@ export const MESSAGE_FLOW_SETTINGS: ReadonlySet<string> = new Set([
   "message_delay",
   "game_start_to_first_theme_delay",
   "theme_to_first_question_delay",
+  "theme_author_to_commentary_delay",
+  "theme_commentary_to_question_delay",
   "question_cost_announcement_delay",
   "question_token_delay",
   "question_token_target_chars",
@@ -25,6 +27,8 @@ const DEFAULTS: Record<string, number> = {
   message_delay: 3,
   game_start_to_first_theme_delay: 3,
   theme_to_first_question_delay: 3,
+  theme_author_to_commentary_delay: 3,
+  theme_commentary_to_question_delay: 3,
   question_cost_announcement_delay: 1,
   question_token_delay: 0.6,
   question_token_target_chars: 18,
@@ -135,13 +139,25 @@ export function createSettingDemo(
         return [
           message("setting_demo.msg.theme1"),
           wait(name, true),
-          message("setting_demo.msg.question1"),
+          message("setting_demo.msg.cost1"),
+        ];
+      case "theme_author_to_commentary_delay":
+        return [
+          message("setting_demo.msg.theme1"),
+          wait(name, true),
+          message("setting_demo.msg.theme_commentary"),
+        ];
+      case "theme_commentary_to_question_delay":
+        return [
+          message("setting_demo.msg.theme_commentary"),
+          wait(name, true),
+          message("setting_demo.msg.cost1"),
         ];
       case "question_cost_announcement_delay":
         return [
-          message("setting_demo.msg.question1"),
-          wait(name, true),
           message("setting_demo.msg.cost1"),
+          wait(name, true),
+          message("setting_demo.question_text"),
         ];
       case "question_token_delay":
       case "question_token_target_chars": {
@@ -154,7 +170,7 @@ export function createSettingDemo(
       }
       case "buzz_timer_countdown_delay":
         return [
-          message("setting_demo.msg.cost1"),
+          message("setting_demo.question_text"),
           wait(name, true),
           message("setting_demo.msg.buzz_open"),
         ];
@@ -288,4 +304,3 @@ export function createSettingDemo(
     },
   };
 }
-
