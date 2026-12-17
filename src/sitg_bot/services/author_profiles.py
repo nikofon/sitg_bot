@@ -15,10 +15,12 @@ from sitg_bot.storage.models import (
     GameThemeRecord,
     LogicalQuestionRecord,
     PacketQuestionRecord,
+    PacketVersionRecord,
     PlayerQuestionStateRecord,
     QuestionRevisionRecord,
     QuestionRoundRecord,
     TournamentAuthorRecord,
+    TournamentRecord,
 )
 
 
@@ -27,10 +29,20 @@ def _author_cards():
     questions = select(
         attribution.c.author_id,
         func.count().label("count"),
-    ).group_by(attribution.c.author_id).subquery()
+    ).join(
+        LogicalQuestionRecord, LogicalQuestionRecord.id == attribution.c.content_id,
+    ).where(select(PacketVersionRecord.id).where(
+        PacketVersionRecord.packet_id == LogicalQuestionRecord.packet_id,
+        PacketVersionRecord.content_schema == "si.packet.v1",
+    ).exists()).group_by(attribution.c.author_id).subquery()
     tournaments = select(
         TournamentAuthorRecord.author_id, func.count().label("count"),
-    ).group_by(TournamentAuthorRecord.author_id).subquery()
+    ).join(TournamentRecord, TournamentRecord.id == TournamentAuthorRecord.tournament_id).join(
+        GameRulesetVersionRecord,
+        GameRulesetVersionRecord.id == TournamentRecord.game_ruleset_version_id,
+    ).where(GameRulesetVersionRecord.key == "si").group_by(
+        TournamentAuthorRecord.author_id,
+    ).subquery()
     return select(
         AuthorRecord.id, AuthorRecord.display_name,
         func.coalesce(tournaments.c.count, 0).label("tournament_count"),

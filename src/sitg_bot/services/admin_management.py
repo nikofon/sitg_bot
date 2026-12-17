@@ -16,6 +16,7 @@ from sitg_bot.services.moderation import _require_administrator, _resolve_player
 from sitg_bot.services.packet_catalogue import background_packet_batch
 from sitg_bot.services.tournaments import TournamentService
 from sitg_bot.storage.authorship import packet_author_rows
+from sitg_bot.storage.content import question_placements
 from sitg_bot.storage.database import Database
 from sitg_bot.storage.models import (
     AuthorRecord,
@@ -25,7 +26,6 @@ from sitg_bot.storage.models import (
     LogicalPacketRecord,
     LogicalQuestionRecord,
     PacketDraftRecord,
-    PacketQuestionRecord,
     PacketVersionRecord,
     PacketVersionTesterRecord,
     PlatformAdministratorRecord,
@@ -501,10 +501,11 @@ class AdminManagementService:
             .where(ThemeRevisionRecord.packet_version_id.in_(version_ids))
             .group_by(ThemeRevisionRecord.packet_version_id)
         )).all())
+        placements = question_placements()
         questions = dict((await session.execute(
-            select(PacketQuestionRecord.packet_version_id, func.count())
-            .where(PacketQuestionRecord.packet_version_id.in_(version_ids))
-            .group_by(PacketQuestionRecord.packet_version_id)
+            select(placements.c.packet_version_id, func.count())
+            .where(placements.c.packet_version_id.in_(version_ids))
+            .group_by(placements.c.packet_version_id)
         )).all())
         attribution = packet_author_rows(version_ids).subquery()
         for version_id, author in await session.execute(

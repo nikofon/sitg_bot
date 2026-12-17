@@ -166,12 +166,16 @@ def question_content_fingerprint(text: str, answer: str) -> str:
 
 def packet_question_fingerprints(packet: Packet | FlatPacket) -> frozenset[str]:
     """Distinct question fingerprints, deliberately ignoring packet and author metadata."""
-    questions = (
-        packet.questions if isinstance(packet, FlatPacket)
-        else (question for theme in packet.themes for question in theme.questions)
-    )
+    questions = packet_questions(packet)
     return frozenset(
         question_content_fingerprint(question.text, question.answer) for question in questions
+    )
+
+
+def packet_questions(packet: Packet | FlatPacket) -> tuple[Question, ...]:
+    """All questions in their content order, without inventing optional containers."""
+    return packet.questions if isinstance(packet, FlatPacket) else tuple(
+        question for theme in packet.themes for question in theme.questions
     )
 
 

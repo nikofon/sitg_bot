@@ -162,10 +162,14 @@ def _section_name(text: str) -> str:
     return text
 
 
-def packets_from_document_bytes(source: bytes, source_filename: str) -> tuple[Packet, ...]:
+def packets_from_document_bytes(
+    source: bytes, source_filename: str, *, ruleset_key: str | None = None,
+) -> tuple[Packet | FlatPacket, ...]:
     """Parse one upload into packets, preserving document order."""
     path = Path(source_filename)
     extension = path.suffix.casefold()
+    if ruleset_key == "7o3x" and extension != ".json":
+        raise ValueError("7o3x accepts JSON only; use schema 7o3x.packet.v1 with ordered questions")
     if extension == ".json":
         data = json.loads(source.decode("utf-8-sig"))
         entries = data if isinstance(data, list) else [data]
@@ -173,7 +177,8 @@ def packets_from_document_bytes(source: bytes, source_filename: str) -> tuple[Pa
             raise ValueError(f"A document must contain 1–{MAX_DOCUMENT_PACKETS} packets")
         if not all(isinstance(entry, dict) for entry in entries):
             raise ValueError("Packet JSON must be an object or an array of packet objects")
-        return tuple(packet_from_data(entry) for entry in entries)
+        parser = flat_packet_from_data if ruleset_key == "7o3x" else content_packet_from_data
+        return tuple(parser(entry) for entry in entries)
     if extension == ".docx":
         lines = _document_lines(io.BytesIO(source))
     elif extension == ".pdf":
@@ -349,13 +354,29 @@ def _packet_from_lines(lines: list[Line], packet_name: str) -> Packet:
     return packet_from_data(asdict(Packet(packet_name, tuple(themes), testers=tuple(testers))))
 
 
-def packet_to_json(packet: Packet | FlatPacket, *, indent: int | None = 2) -> str:
+def packet_data(packet: Packet | FlatPacket) -> dict[str, Any]:
+    """Editable/stored content, keeping legacy SI JSON unchanged."""
     data = asdict(packet)
     if isinstance(packet, FlatPacket):
         data["schema"] = FLAT_PACKET_SCHEMA
         for question in data["questions"]:
             del question["value"]
-    return json.dumps(data, ensure_ascii=False, indent=indent)
+    return data
+
+
+def packet_to_json(packet: Packet | FlatPacket, *, indent: int | None = 2) -> str:
+    return json.dumps(packet_data(packet), ensure_ascii=False, indent=indent)
+
+
+def content_packet_from_data(data: Mapping[str, Any]) -> Packet | FlatPacket:
+    """Dispatch explicit content schemas; missing schema is legacy SI only."""
+    if not isinstance(data, Mapping):
+        raise ValueError("Packet JSON must be an object")
+    if data.get("schema") == FLAT_PACKET_SCHEMA:
+        return flat_packet_from_data(data)
+    if data.get("schema") not in (None, "si.packet.v1"):
+        raise ValueError("Unsupported packet content schema")
+    return packet_from_data(data)
 
 
 def _string(value: object, field: str, *, default: str | None = None) -> str:
@@ -411,7 +432,7 @@ def _question_from_data(raw: Mapping[str, Any], *, valued: bool) -> Question:
 
 
 def flat_packet_from_data(data: Mapping[str, Any]) -> FlatPacket:
-    """7o3x JSON contract, not yet wired into upload/publication services."""
+    """Parse the unvalued, ordered 7o3x JSON contract."""
     try:
         if not isinstance(data, Mapping):
             raise TypeError("Packet JSON must be one object")
@@ -489,14 +510,14 @@ def packet_from_data(data: Mapping[str, Any]) -> Packet:
         raise ValueError(f"Packet data is invalid: {error}") from error
 
 
-def packet_from_json(path: str | Path) -> Packet:
+def packet_from_json(path: str | Path) -> Packet | FlatPacket:
     """Load a packet from its JSON representation."""
     path = Path(path)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise TypeError("the document root must be an object")
-        return packet_from_data(data)
+        return content_packet_from_data(data)
     except (json.JSONDecodeError, OSError, TypeError, ValueError) as error:
         raise ValueError(f"{path} does not contain a valid packet: {error}") from error
 
@@ -507,7 +528,7 @@ def main() -> None:
     parser.add_argument("output", type=Path, nargs="?", help="output path (stdout by default)")
     args = parser.parse_args()
     packets = packets_from_document_bytes(args.input.read_bytes(), args.input.name)
-    data = asdict(packets[0]) if len(packets) == 1 else [asdict(packet) for packet in packets]
+    data = packet_data(packets[0]) if len(packets) == 1 else [packet_data(p) for p in packets]
     rendered = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     if args.output:
         args.output.write_text(rendered, encoding="utf-8")

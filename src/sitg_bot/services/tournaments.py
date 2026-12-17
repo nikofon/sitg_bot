@@ -971,7 +971,9 @@ class TournamentService:
                 if draft is None or draft.creation_tournament_id != tournament_id:
                     raise LookupError("Packet draft not found")
                 context = await self.context(session, tournament_id)
-                await PacketAdminService(self.database)._require_draft_access(
+                await PacketAdminService(
+                    self.database, rulesets=self.rulesets,
+                )._require_draft_access(
                     session, context, draft, manager_id,
                 )
                 if draft.status not in {"awaiting_confirmation", "validation_failed"}:

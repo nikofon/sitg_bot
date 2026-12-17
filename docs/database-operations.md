@@ -60,6 +60,11 @@ chain require an intentional reset; stamping them with this revision is unsuppor
 Subsequent schema changes require new ordered migrations.
 
 Run `alembic upgrade head` against the server database before restarting after an update.
+Revision `0023_flat_packet_content` adds `packet_versions.content_schema` (non-null, legacy
+server default `si.packet.v1`) and ordered `flat_packet_questions` placements referencing
+existing question revisions. It changes no SI placements, game snapshots or ruleset seeds,
+and does not activate 7o3x. Downgrading discards flat placements; do not downgrade a database
+whose flat content must be retained.
 Revision `0022_paused_game_inactivity` adds the persisted paused inactivity deadline and its
 index. Apply it before deploying the server change. Already-paused active games receive a
 full seven-day window from migration time; no existing game is immediately expired from

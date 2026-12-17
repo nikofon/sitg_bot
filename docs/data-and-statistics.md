@@ -162,9 +162,12 @@ Author reputation is not currently stored. Its inputs, permissions, and scale re
 to be defined; if introduced, changes should use a reasoned adjustment ledger rather
 than only an overwritten total.
 
-The player author catalogue and profiles are implemented in `services/author_profiles.py`.
-Tournament counts use distinct author registrations; question counts use logical identities,
-including retained history. Profiles include completed, presented questions from finalized SI
+The current SI author catalogue and profiles are implemented in `services/author_profiles.py`.
+Tournament counts use SI author registrations; question counts use logical identities in SI
+packets, including retained history. Shared author identities and author-link attribution also
+cover flat packets, but flat content never feeds these SI counts or performance metrics.
+Packet versions and library projections expose content/ruleset context for later flat statistics.
+Profiles include completed, presented questions from finalized SI
 games with no unresolved appeals. They show presentations, player-question opportunities,
 accepted buzzes and their rate, attempts, final accuracy, timeouts, and solved rate (presentations
 with at least one final correct answer divided by all presentations). Repeated plays count

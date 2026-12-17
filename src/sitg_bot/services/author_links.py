@@ -13,12 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sitg_bot.services.author_exposure import burn_author_content, lock_author_exposure
 from sitg_bot.services.navigation import TelegramNavigationService
 from sitg_bot.services.notifications import NOTIFICATION_ALERT_COOLDOWN, NotificationWriter
+from sitg_bot.storage.content import question_placements
 from sitg_bot.storage.database import Database
 from sitg_bot.storage.models import (
     AuthorRecord,
     LogicalPacketRecord,
     LogicalQuestionRecord,
-    PacketQuestionRecord,
     PacketVersionRecord,
     PlatformAdministratorRecord,
     PlayerAuthorLinkRecord,
@@ -666,6 +666,7 @@ class AuthorLinkService:
                 )
             )
         ).all()
+        placements = question_placements()
         question_rows = (
             await session.execute(
                 select(
@@ -675,12 +676,12 @@ class AuthorLinkService:
                     PacketVersionRecord.year,
                 )
                 .join(
-                    PacketQuestionRecord,
-                    PacketQuestionRecord.question_revision_id == QuestionRevisionRecord.id,
+                    placements,
+                    placements.c.question_revision_id == QuestionRevisionRecord.id,
                 )
                 .join(
                     PacketVersionRecord,
-                    PacketVersionRecord.id == PacketQuestionRecord.packet_version_id,
+                    PacketVersionRecord.id == placements.c.packet_version_id,
                 )
                 .where(
                     QuestionRevisionRecord.question_id == LogicalQuestionRecord.id,

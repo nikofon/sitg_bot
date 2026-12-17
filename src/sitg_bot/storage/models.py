@@ -1098,6 +1098,9 @@ class PacketVersionRecord(Base):
     )
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     name: Mapped[str] = mapped_column(String(500), nullable=False)
+    content_schema: Mapped[str] = mapped_column(
+        String(40), nullable=False, default="si.packet.v1", server_default="si.packet.v1"
+    )
     year: Mapped[int | None] = mapped_column(Integer)
     lead_author_id: Mapped[UUID | None] = mapped_column(ForeignKey("authors.id"))
     language: Mapped[str] = mapped_column(String(35), nullable=False, default="und")
@@ -1274,6 +1277,23 @@ class PacketQuestionRecord(Base):
         UniqueConstraint("theme_revision_id", "position"),
         UniqueConstraint("theme_revision_id", "value"),
         CheckConstraint("value >= 0"),
+    )
+
+
+class FlatPacketQuestionRecord(Base):
+    __tablename__ = "flat_packet_questions"
+
+    packet_version_id: Mapped[UUID] = mapped_column(
+        ForeignKey("packet_versions.id"), primary_key=True
+    )
+    position: Mapped[int] = mapped_column(Integer, primary_key=True)
+    question_revision_id: Mapped[UUID] = mapped_column(
+        ForeignKey("question_revisions.id"), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint("packet_version_id", "question_revision_id"),
+        CheckConstraint("position > 0"),
     )
 
 

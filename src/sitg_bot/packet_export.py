@@ -34,13 +34,17 @@ def library_docx(
     if testers:
         paragraph(f"Testers: {'; '.join(testers)}")
     for page in pages:
-        paragraph(page["title"], 2)
+        if page.get("title"):
+            paragraph(page["title"], 2)
         if page.get("authors"):
             paragraph(f"Authors: {'; '.join(page['authors'])}")
         elif page.get("author"):
             paragraph(f"Author: {page['author']}")
-        for question in page["questions"]:
-            paragraph(f"{question['value']}) {question['text']}")
+        for position, question in enumerate(page["questions"], 1):
+            number = question.get("value")
+            if number is None:
+                number = question.get("position", position)
+            paragraph(f"{number}) {question['text']}")
             paragraph(f"Answer: {question['answer']}")
             for field, label in (
                 ("accepted_answers", "Additional answers"),

@@ -19,7 +19,7 @@ concurrent operations or commit halfway through an atomic assignment/publication
 | Identity | `players`, `platform_administrators`, `player_telegram_navigation`, separate author-link and private tester-link records |
 | Organization | `tournaments` references type/ruleset/policy versions; managers, memberships, registration attempts, pricing and authors are related records |
 | Classic competition | `classic_stages` owns seeds/scoring; `classic_rounds` owns packets/deadlines; `classic_matches` stores prescribed seats, advancement, assigned game, and final results; `classic_chats`/`classic_chat_messages`/`classic_chat_members` store per-match chat state, replayable history, and per-player read/cleanup ledgers |
-| Content | `logical_packets` → `packet_versions`; `themes` → `theme_revisions`; `logical_questions` → `question_revisions`; `packet_questions` stores placements |
+| Content | `logical_packets` → `packet_versions`; `themes` → `theme_revisions`; `logical_questions` → `question_revisions`; schema-discriminated versions use SI `packet_questions` or ordered `flat_packet_questions` placements |
 | Access | `tournament_packet_assignments` joins tournaments to content; `tournament_packet_entitlements` stores player overrides; drafts retain intended tournaments |
 | Assembly | `pregame_lobbies` owns member, packet, and event rows and references its assigned game |
 | Execution | `games` owns participants, observers, packet versions, themes, question rounds, player-question state, attempts, appeals/votes, results, score ledger and events |
@@ -188,7 +188,9 @@ Ruleset-specific appeal effects, scoring, and tie-breaking are defined with that
 ## Published content and access
 
 - Published packet and question revisions are immutable. Historical and active games retain
-  their pinned revisions.
+  their pinned revisions. Packet versions declare their content schema; flat placements reuse
+  logical questions/revisions without requiring SI themes or values. Corrections cannot change
+  the schema or placement shape, and substitution changes only classified logical identities.
 - Tournament halt preserves library rights and assigned games. Abolition revokes reads through
   that tournament only, and appends global rating reversals without deleting historical facts.
   Administrator Management packet reads bypass access gates and permanently burn content for

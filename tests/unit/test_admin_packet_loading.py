@@ -71,6 +71,24 @@ async def test_packet_catalogue_queries_do_not_grow_per_version(admin_database, 
     assert page["next_cursor"] == (versions[24].id if packets > 25 else None)
 
 
+async def test_flat_admin_cards_count_questions_and_authors_without_themes(admin_database):
+    database = admin_database
+    fixture, (version,) = await admin_seed(database, packets=1, content=False)
+    author_id, revision_id = uuid4(), uuid4()
+    database.insert(m.AuthorRecord, id=author_id, display_name="Flat author")
+    database.update(m.PacketVersionRecord, m.PacketVersionRecord.id == version.id,
+                    content_schema="7o3x.packet.v1")
+    database.insert(m.QuestionRevisionRecord, id=revision_id, question_id=uuid4(),
+                    author_id=author_id, text="Question", answer="Answer")
+    database.insert(m.FlatPacketQuestionRecord, packet_version_id=version.id,
+                    position=1, question_revision_id=revision_id)
+    result = await AdminManagementService(database).packet_page(fixture.manager_id)
+    (card,) = result["items"]
+    assert card["content_schema"] == "7o3x.packet.v1"
+    assert card["questions"] == 1 and card["themes"] == 0
+    assert [author["display_name"] for author in card["authors"]] == ["Flat author"]
+
+
 async def test_pages_keep_multiple_versions_of_a_packet_and_all_assignment_states(admin_database):
     database = admin_database
     fixture, versions = await admin_seed(database, packets=1)

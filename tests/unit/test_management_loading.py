@@ -23,7 +23,7 @@ MODELS = (
     m.TournamentAuthorRecord, m.AuthorRecord, m.TournamentPacketAssignmentRecord,
     m.PacketVersionRecord, m.TournamentPacketEntitlementRecord,
     m.ThemeRevisionRecord, m.ThemeRevisionCoauthorRecord, m.QuestionRevisionRecord,
-    m.QuestionRevisionCoauthorRecord, m.PacketQuestionRecord,
+    m.QuestionRevisionCoauthorRecord, m.PacketQuestionRecord, m.FlatPacketQuestionRecord,
     m.TournamentSubscriptionCardRecord, m.TournamentSubscriptionRecord,
     m.ClassicStageRecord, m.ClassicRoundRecord, m.ClassicMatchRecord,
 )
@@ -69,6 +69,8 @@ class ManagementDatabase:
     def insert(self, model, **values):
         row = {c.name: None for c in model.__table__.columns}
         row.update({name: STAMP for name in ("created_at", "updated_at") if name in row})
+        if model is m.PacketVersionRecord:
+            row["content_schema"] = "si.packet.v1"
         row.update(values)
         with self.engine.begin() as connection:
             connection.execute(self.tables[model].insert(), row)

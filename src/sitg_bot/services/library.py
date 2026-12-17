@@ -5,16 +5,19 @@ from sqlalchemy import func, or_, select, text, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sitg_bot.domain.game_rulesets import DEFAULT_RULESETS, GameRulesetRegistry
+from sitg_bot.domain.packet import FLAT_PACKET_SCHEMA
 from sitg_bot.services.author_exposure import burn_author_content, lock_author_exposure
 from sitg_bot.services.moderation import _require_administrator
 from sitg_bot.services.reliable_delivery import TransactionalOutbox
 from sitg_bot.services.ruleset_content import (
     DEFAULT_CONTENT_ADAPTERS,
     PacketSelection,
-    SIContentAdapter,
+    RulesetContentRegistry,
 )
 from sitg_bot.services.tournaments import TournamentService
 from sitg_bot.storage.authorship import packet_author_ids
+from sitg_bot.storage.content import question_placements
 from sitg_bot.storage.database import Database
 from sitg_bot.storage.models import (
     AnswerAttemptRecord,
@@ -22,7 +25,6 @@ from sitg_bot.storage.models import (
     AuthorRecord,
     GameRecord,
     GameRulesetVersionRecord,
-    PacketQuestionRecord,
     PacketVersionRecord,
     PlayerExposureClaimRecord,
     PlayerQuestionStateRecord,
@@ -38,9 +40,14 @@ from sitg_bot.storage.models import (
 
 
 class PacketLibraryService:
-    def __init__(self, database: Database) -> None:
+    def __init__(
+        self, database: Database, *,
+        rulesets: GameRulesetRegistry = DEFAULT_RULESETS,
+        content_adapters: RulesetContentRegistry = DEFAULT_CONTENT_ADAPTERS,
+    ) -> None:
         self.database = database
-        self.tournaments = TournamentService(database)
+        self.tournaments = TournamentService(database, rulesets=rulesets)
+        self.content_adapters = content_adapters
 
     async def _assignments(
         self, session: AsyncSession, player_id: UUID, *,
@@ -120,7 +127,7 @@ class PacketLibraryService:
                         if version.lead_author_id else None
                     )
                     context = await self.tournaments.context(session, assignment.tournament_id)
-                    adapter = DEFAULT_CONTENT_ADAPTERS.get(
+                    adapter = self.content_adapters.get(
                         context.ruleset_key, context.ruleset_version
                     )
                     available = await adapter.available_play_units(
@@ -129,6 +136,9 @@ class PacketLibraryService:
                     cards[version.id] = {
                         "packet_id": str(version.packet_id), "version_id": str(version.id),
                         "name": version.name, "year": version.year,
+                        "content_schema": version.content_schema,
+                        "ruleset_key": context.ruleset_key,
+                        "ruleset_version": context.ruleset_version,
                         "published_at": version.published_at.isoformat(),
                         "lead_author": lead.display_name if lead else "",
                         "authors": authors, "tournaments": [],
@@ -170,16 +180,19 @@ class PacketLibraryService:
         self, session: AsyncSession, version_id: UUID
     ) -> dict[str, dict[str, object]]:
         """Logical-question aggregates, keyed by the displayed immutable revisions."""
+        version = await session.get(PacketVersionRecord, version_id)
+        ruleset_key = "7o3x" if version.content_schema == FLAT_PACKET_SCHEMA else "si"
+        placements = question_placements()
         displayed = (
             select(
-                PacketQuestionRecord.question_revision_id.label("displayed_revision_id"),
+                placements.c.question_revision_id.label("displayed_revision_id"),
                 QuestionRevisionRecord.question_id,
             )
             .join(
                 QuestionRevisionRecord,
-                QuestionRevisionRecord.id == PacketQuestionRecord.question_revision_id,
+                QuestionRevisionRecord.id == placements.c.question_revision_id,
             )
-            .where(PacketQuestionRecord.packet_version_id == version_id)
+            .where(placements.c.packet_version_id == version_id)
             .subquery()
         )
         rounds = (
@@ -201,7 +214,7 @@ class PacketLibraryService:
                 GameRulesetVersionRecord.id == GameRecord.game_ruleset_version_id,
             )
             .where(
-                GameRulesetVersionRecord.key == "si",
+                GameRulesetVersionRecord.key == ruleset_key,
                 GameRecord.status == "finalized",
                 QuestionRoundRecord.status == "completed",
                 QuestionRoundRecord.started_at.is_not(None),
@@ -285,13 +298,15 @@ class PacketLibraryService:
                 version = await session.get(PacketVersionRecord, version_id)
                 if version is None:
                     raise LookupError("Packet version not found")
-                adapter = SIContentAdapter()
+                adapter = self.content_adapters.get(
+                    "7o3x" if version.content_schema == FLAT_PACKET_SCHEMA else "si", 1,
+                )
             elif authorized is None:
                 raise PermissionError("Packet release and read prerequisites are required")
             else:
                 assignment, version = authorized
                 context = await self.tournaments.context(session, assignment.tournament_id)
-                adapter = DEFAULT_CONTENT_ADAPTERS.get(context.ruleset_key, context.ruleset_version)
+                adapter = self.content_adapters.get(context.ruleset_key, context.ruleset_version)
             units = await adapter.available_play_units(
                 session, [PacketSelection(version_id, 0)], []
             )
@@ -347,6 +362,9 @@ class PacketLibraryService:
             result = {
                 "confirmation_required": False,
                 "name": version.name,
+                "content_schema": version.content_schema,
+                "ruleset_key": adapter.key,
+                "ruleset_version": adapter.version,
                 "pages": pages,
                 "testers": testers,
                 "statistics": await self._question_statistics(session, version_id),

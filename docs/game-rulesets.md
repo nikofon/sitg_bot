@@ -106,8 +106,10 @@ finalization. Assigned games always keep their original version and parameters.
 
 `domain/seven_o_three_x.py` and `domain/seven_o_three_x_settings.py` implement a dormant
 planning/domain contract, **not a selectable or executable game ruleset yet**. Neither the
-default ruleset/content registries nor database descriptors register it. Packet services,
-persistent execution, creation flows, projections and statistics still require integration.
+default ruleset/content registries nor database descriptors register it. The
+[packet backend](packet-administration.md#dormant-7o3x-packet-backend) supports explicit
+registry injection; persistent execution, creation flows, UI and full flat statistics still
+require integration.
 
 - Identity is `7o3x`, version `1`; content schema is `7o3x.packet.v1`.
 - `FlatPacket` holds ordered `questions`, without themes or question values. The shared
@@ -121,8 +123,9 @@ persistent execution, creation flows, projections and statistics still require i
 - `packet_play_unit` projects one **complete packet** with ordered pinned question revisions
   and canonical `question` claims using logical question IDs. `fresh_packet_unit` returns
   that entire unit or none if any participant's reservation/burn conflicts, or the packet is
-  blocked. A content adapter registered for the same key/version must supply this projection
-  from immutable stored placements; it must never return a fresh subset.
+  blocked. `SevenOThreeXContentAdapter` supplies this projection from ordered immutable
+  `flat_packet_questions` placements, reusing transactional global claims, block filtering
+  and database-scoped caches. It is not registered by default and never returns a fresh subset.
 - `prepare_assignment` requires exactly one selected packet and one compatible whole-packet
   unit. It retains every question in placement order, independent of seed, snapshots all
   parameters, and defensively freezes its plan mappings. Initial state contains `phase=lobby`,
