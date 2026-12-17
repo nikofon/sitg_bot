@@ -10,10 +10,11 @@ from sqlalchemy import func, or_, select
 from sitg_bot.application.contracts import GameActOperation
 from sitg_bot.domain.game_action_reasons import game_action_reason
 from sitg_bot.domain.game_deadlines import FINISHED_GAME_CLOSURE_TIMEOUT
-from sitg_bot.domain.game_rulesets import DEFAULT_RULESETS, GameRulesetRegistry
+from sitg_bot.domain.game_rulesets import GameRulesetRegistry
+from sitg_bot.registries import DEFAULT_CONTENT_ADAPTERS, DEFAULT_RULESETS
 from sitg_bot.services.persistent_game import PersistentGameService
 from sitg_bot.services.reliable_delivery import TransactionalOutbox
-from sitg_bot.services.ruleset_content import DEFAULT_CONTENT_ADAPTERS, RulesetContentRegistry
+from sitg_bot.services.ruleset_content import RulesetContentRegistry
 from sitg_bot.services.trust import TrustService
 from sitg_bot.storage.models import (
     AnswerAttemptRecord,
@@ -74,8 +75,6 @@ class TelegramGameService:
         rulesets: GameRulesetRegistry = DEFAULT_RULESETS,
         content_adapters: RulesetContentRegistry = DEFAULT_CONTENT_ADAPTERS,
     ) -> None:
-        # Defaults stay SI-only: flat registries are injected by tests until the
-        # final integration owner activates them in the production wiring.
         self.database = database
         self.rulesets = rulesets
         self.content_adapters = content_adapters

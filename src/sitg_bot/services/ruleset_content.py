@@ -434,4 +434,5 @@ class RulesetContentRegistry:
             raise LookupError(f"Unsupported ruleset content: {key} version {version}") from error
 
 
-DEFAULT_CONTENT_ADAPTERS = RulesetContentRegistry((SIContentAdapter(),))
+# The default registry composition lives in sitg_bot.registries, the single owner of
+# both DEFAULT_RULESETS and DEFAULT_CONTENT_ADAPTERS.

@@ -2,9 +2,10 @@ from uuid import UUID
 
 from sqlalchemy import select
 
+from sitg_bot.registries import DEFAULT_CONTENT_ADAPTERS
 from sitg_bot.services.classic import ClassicService
 from sitg_bot.services.notifications import NotificationWriter
-from sitg_bot.services.ruleset_content import DEFAULT_CONTENT_ADAPTERS, PacketSelection
+from sitg_bot.services.ruleset_content import PacketSelection
 from sitg_bot.services.tournaments import PACKET_NOTIFICATIONS_POLICY, TournamentService
 from sitg_bot.storage.database import Database
 from sitg_bot.storage.models import (

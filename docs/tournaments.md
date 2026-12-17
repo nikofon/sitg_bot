@@ -167,11 +167,12 @@ The database registers two type descriptors:
 
 Game-ruleset compatibility is descriptor-driven: a type version's `compatible_rulesets`
 rule lists the ruleset keys it accepts, and creation, settings updates, and finalization
-recheck the pinned pair. The dormant flat **7o3x** ruleset (one whole packet, a correct/
+recheck the pinned pair. The flat **7o3x** ruleset (one whole packet, a correct/
 incorrect counter pair, targets `correct_target=7` and `incorrect_target=3`) is
 Ladder-only: `tournament_parameters` rejects it for any other type even when a descriptor
-advertises compatibility, and 7o3x Classic is never creatable. No production descriptor
-registers 7o3x yet; activation belongs to final integration. A tournament pins its
+advertises compatibility, and 7o3x Classic is never creatable. Migration
+`0025_register_7o3x_descriptors` registers the active `7o3x` v1 descriptor and Ladder v2
+(`["si", "7o3x"]`); Classic v1 stays `["si"]`. A tournament pins its
 type/ruleset descriptor versions: same-key settings updates keep the pinned versions, a
 newer active descriptor version is selected only on an explicit key change while setup is
 unfinalized, and a descriptor version missing from the active registry fails loudly

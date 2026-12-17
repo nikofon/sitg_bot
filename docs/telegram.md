@@ -131,7 +131,7 @@ Upload checks tournament permission before accepting a bounded file; it reports 
 counts, and authors, then offers authorized preview/edit, publish, or reject actions. The
 upload session accepts several files — sent one after another or as a Telegram media group;
 each file is imported separately into the same tournament until `/cancel` ends the session.
-The upload prompt follows the tournament's ruleset eligibility: the dormant 7o3x ruleset
+The upload prompt follows the tournament's ruleset eligibility: the flat 7o3x ruleset
 shows a JSON-only prompt (schema `7o3x.packet.v1`) instead of the DOCX/PDF document prompt.
 Manager packet modification uses the Mini App. Packet reupload starts there through an
 actor-authorized `/start reupload_<draft-id>` link, then accepts exactly one file for that
@@ -192,9 +192,9 @@ links require consent and a shared completed game.
 ## Native flat 7o3x delivery
 
 The same delivery engine (ordered event cursor, message/prompt ledger, per-chat locks,
-reveal coalescing and chunking, durable timing, cleanup) also projects the dormant flat
-7o3x ruleset for Ladder games created through explicit test registries. Default registries
-remain SI-only; activation belongs to the final integration owner. Flat differences:
+reveal coalescing and chunking, durable timing, cleanup) also projects the flat
+7o3x ruleset for Ladder games. The gateway constructs `TelegramGameService` with the
+activated default registries (`registries.py`), matching every other consumer. Flat differences:
 
 - No themes or costs: `game_started` is followed by `question_started`, which announces
   ordered progress (“Question N of M”) from the materialized packet rounds. Question

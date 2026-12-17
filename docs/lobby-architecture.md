@@ -158,7 +158,7 @@ Authoritative start repeats validation under locks, asks the ruleset to prepare 
 reserves all claims for all participants, persists the game and its packet provenance,
 uses the same host materializer as direct assignment to pin ordered round provenance,
 closes lobby memberships, and marks the lobby started in one transaction. SI additionally
-stores selected game themes. Dormant Ladder-only 7o3x stores every question of exactly one
+stores selected game themes. Ladder-only 7o3x stores every question of exactly one
 whole packet without themes/values and burns all planned question claims for participants
 and consenting observers in this transaction. Rollback burns nothing; cancellation or failed
 joins after a successful assignment do not release burns. SI disclosure/release is unchanged. The stored plan and seed make selection

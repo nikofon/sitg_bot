@@ -16,14 +16,10 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sitg_bot.domain.appeals import AppealPolicy
-from sitg_bot.domain.game_rulesets import (
-    DEFAULT_RULESETS,
-    GameRuleset,
-    GameRulesetRegistry,
-    RulesetParameters,
-)
+from sitg_bot.domain.game_rulesets import GameRuleset, GameRulesetRegistry, RulesetParameters
 from sitg_bot.domain.game_settings import MAX_THEME_COUNT
 from sitg_bot.domain.packet import normalize_language_tag
+from sitg_bot.registries import DEFAULT_RULESETS
 from sitg_bot.services.author_exposure import (
     burn_author_content,
     lock_author_exposure,

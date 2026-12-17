@@ -60,6 +60,12 @@ chain require an intentional reset; stamping them with this revision is unsuppor
 Subsequent schema changes require new ordered migrations.
 
 Run `alembic upgrade head` against the server database before restarting after an update.
+Revision `0025_register_7o3x_descriptors` registers the active descriptors for the flat
+ruleset: `game_ruleset_versions` (`7o3x`, version 1, display name exactly `7o3x`) and
+`tournament_type_versions` (`ladder`, version 2, `compatible_rulesets: ["si", "7o3x"]`).
+Classic stays SI-only and no pinned descriptor row is rewritten; the revision must ship
+together with the registry composition in `registries.py`. Downgrading retires the
+registered rows, or removes them while unpinned.
 Revision `0023_flat_packet_content` adds `packet_versions.content_schema` (non-null, legacy
 server default `si.packet.v1`) and ordered `flat_packet_questions` placements referencing
 existing question revisions. It changes no SI placements, game snapshots or ruleset seeds,

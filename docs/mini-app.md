@@ -47,8 +47,8 @@ Both operations accept an optional `ruleset_key` (route resolution reads a `rule
 parameter); responses echo the selected `ruleset_key` and the registered descriptor
 `rulesets` list. Author identities are shared, but counts and performance of one ruleset
 never include the other; flat `7o3x` profiles keep the payload shape with an empty
-`by_value` list. The flat selector becomes usable once final integration registers the
-dormant 7o3x descriptor; until then the key is rejected as unknown.
+`by_value` list. The flat selector is live: migration `0025_register_7o3x_descriptors`
+registers the active 7o3x descriptor that the `rulesets` list echoes.
 Metric definitions are in [statistics](data-and-statistics.md).
 Per-value tables scroll horizontally on mobile and omit metric explanations.
 

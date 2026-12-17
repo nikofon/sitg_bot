@@ -5,16 +5,13 @@ from sqlalchemy import func, or_, select, text, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sitg_bot.domain.game_rulesets import DEFAULT_RULESETS, GameRulesetRegistry
+from sitg_bot.domain.game_rulesets import GameRulesetRegistry
 from sitg_bot.domain.packet import FLAT_PACKET_SCHEMA
+from sitg_bot.registries import DEFAULT_CONTENT_ADAPTERS, DEFAULT_RULESETS
 from sitg_bot.services.author_exposure import burn_author_content, lock_author_exposure
 from sitg_bot.services.moderation import _require_administrator
 from sitg_bot.services.reliable_delivery import TransactionalOutbox
-from sitg_bot.services.ruleset_content import (
-    DEFAULT_CONTENT_ADAPTERS,
-    PacketSelection,
-    RulesetContentRegistry,
-)
+from sitg_bot.services.ruleset_content import PacketSelection, RulesetContentRegistry
 from sitg_bot.services.tournaments import TournamentService
 from sitg_bot.storage.authorship import packet_author_ids
 from sitg_bot.storage.content import question_placements

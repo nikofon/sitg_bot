@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sitg_bot.domain.game_deadlines import INITIAL_PLAYER_JOIN_TIMEOUT
 from sitg_bot.domain.game_rulesets import (
-    DEFAULT_RULESETS,
     GameRuleset,
     GameRulesetRegistry,
     PlayUnit,
@@ -24,17 +23,14 @@ from sitg_bot.domain.game_rulesets import (
 from sitg_bot.domain.game_settings import MAX_THEME_COUNT
 from sitg_bot.domain.packet import FLAT_PACKET_SCHEMA
 from sitg_bot.domain.rating import DEFAULT_CONFIDENCE_MODEL_KEY, confidence_model
+from sitg_bot.registries import DEFAULT_CONTENT_ADAPTERS, DEFAULT_RULESETS
 from sitg_bot.services.author_exposure import lock_author_exposure
 from sitg_bot.services.classic import ClassicService, is_chair
 from sitg_bot.services.concurrency import StaleWriteError
 from sitg_bot.services.packet_catalogue import background_packet_batch, matches_packet
 from sitg_bot.services.persistent_game import GameSnapshot, ParticipantInput, PersistentGameService
 from sitg_bot.services.reliable_delivery import TransactionalOutbox
-from sitg_bot.services.ruleset_content import (
-    DEFAULT_CONTENT_ADAPTERS,
-    PacketSelection,
-    RulesetContentRegistry,
-)
+from sitg_bot.services.ruleset_content import PacketSelection, RulesetContentRegistry
 from sitg_bot.services.tournaments import (
     PACKETS_PER_LOBBY_POLICY,
     TournamentContext,

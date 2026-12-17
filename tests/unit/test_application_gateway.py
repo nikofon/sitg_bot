@@ -26,8 +26,8 @@ from sitg_bot.application.contracts import (
 )
 from sitg_bot.application.gateway import ACTION_POLICIES, ApplicationGateway
 from sitg_bot.bot.i18n import LocalizationService
-from sitg_bot.domain.game_rulesets import DEFAULT_RULESETS
 from sitg_bot.domain.game_settings import GameSettings
+from sitg_bot.registries import DEFAULT_RULESETS
 from sitg_bot.services.admin_auth import PlatformAdminAuthenticationService
 from sitg_bot.services.concurrency import StaleWriteError
 from sitg_bot.services.matchmaking import (

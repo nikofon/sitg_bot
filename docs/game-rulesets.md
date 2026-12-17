@@ -75,9 +75,9 @@ The implemented boundary combines a ruleset contract with a same-version content
 covers parameter parsing, stored-content projection, content and lobby validation, play-unit
 and claim planning, seeded immutable assignment, answer judgment, scoring, and ranking.
 The stored plan and round provenance are ruleset-neutral. The shared persisted countdown,
-reveal, buzz, answer, pause, recovery and appeal flow supports SI and dormant 7o3x v1 through
-ruleset-owned parameters, judgment and ranking. Default activation remains SI-only until the
-creation and delivery surfaces support the flat contracts.
+reveal, buzz, answer, pause, recovery and appeal flow supports SI and 7o3x v1 through
+ruleset-owned parameters, judgment and ranking. Both rulesets are registered in the single
+composition owner `registries.py`; SI Classic remains unavailable for 7o3x.
 
 All supported rulesets share these properties:
 
@@ -105,14 +105,20 @@ manager changes cannot alter it.
 Tournament type and ruleset can change during setup and become immutable at setup
 finalization. Assigned games always keep their original version and parameters.
 
-## 7o3x v1 backend (not activated)
+## 7o3x v1 backend (Ladder-only, activated)
 
 `domain/seven_o_three_x.py`, `domain/seven_o_three_x_settings.py` and the shared persistent
-host implement dormant **Ladder-only** planning and execution. Classic combinations are
-rejected, not assigned SI standings semantics. Neither the default ruleset/content registries
-nor database descriptors activate it. The [packet backend](packet-administration.md#dormant-7o3x-packet-backend)
-and execution tests use explicit same-version registry injection. Creation/settings/listings,
-competitive profile projections and Telegram rendering still require combined integration.
+host implement **Ladder-only** planning and execution. Classic combinations are
+rejected, not assigned SI standings semantics. `registries.py` is the single composition
+owner of `DEFAULT_RULESETS` and `DEFAULT_CONTENT_ADAPTERS` and registers both shipped
+rulesets, so every default-constructed consumer (server services, gateway, Telegram game
+delivery, packet blocks/library, notification reconciliation, console dispatch) resolves
+7o3x. Migration `0025_register_7o3x_descriptors` registers the matching database
+descriptors: active `7o3x` version 1 (display name exactly `7o3x`) and Ladder type version 2
+declaring `["si", "7o3x"]` compatibility; Classic stays SI-only. Registry wiring and
+descriptor registration ship together; running deployment/migration execution against
+production databases is separate authority. The [packet backend](packet-administration.md#7o3x-packet-backend)
+and execution tests additionally cover explicit same-version registry injection.
 
 - Identity is `7o3x`, version `1`; content schema is `7o3x.packet.v1`.
 - `FlatPacket` holds ordered `questions`, without themes or question values. The shared
@@ -128,7 +134,7 @@ competitive profile projections and Telegram rendering still require combined in
   that entire unit or none if any participant's reservation/burn conflicts, or the packet is
   blocked. `SevenOThreeXContentAdapter` supplies this projection from ordered immutable
   `flat_packet_questions` placements, reusing transactional global claims, block filtering
-  and database-scoped caches. It is not registered by default and never returns a fresh subset.
+  and database-scoped caches. It never returns a fresh subset.
 - `prepare_assignment` requires exactly one selected packet and one compatible whole-packet
   unit. It retains every question in placement order, independent of seed, snapshots all
   parameters, and defensively freezes its plan mappings. Initial state contains `phase=lobby`,
@@ -166,7 +172,10 @@ provenance and historical accepted-incorrect neutralizations, and preserves SI s
 and defaults. Counter deltas on `score_ledger` are authoritative flat score facts; its legacy
 scalar delta remains zero for flat answers. Participant and result rows carry both counters,
 outcome and winning order. Result/rating context is the pinned game's ruleset; global ratings
-remain keyed by ruleset. Library aggregates exclude neutralized attempts.
+remain keyed by ruleset. Library aggregates exclude neutralized attempts. Migration
+`0025_register_7o3x_descriptors` then registers the active descriptors above; it is
+idempotent, never rewrites pinned descriptor rows, and its downgrade retires (or, when
+unpinned, removes) only the rows it owns.
 
 Backend projections for later surfaces:
 - `GameSnapshot.settings` is the actual ruleset parameter type, not an SI fallback.

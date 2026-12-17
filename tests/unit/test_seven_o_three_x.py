@@ -4,7 +4,7 @@ from uuid import UUID
 
 import pytest
 
-from sitg_bot.domain.game_rulesets import DEFAULT_RULESETS, ExposureClaim
+from sitg_bot.domain.game_rulesets import ExposureClaim
 from sitg_bot.domain.game_settings import MAX_PLAYERS, GameSettings
 from sitg_bot.domain.packet import (
     FLAT_PACKET_SCHEMA,
@@ -27,6 +27,7 @@ from sitg_bot.domain.seven_o_three_x import (
 )
 from sitg_bot.domain.seven_o_three_x_settings import SevenOThreeXSettings
 from sitg_bot.packet_import import flat_packet_from_data, packet_from_data, packet_to_json
+from sitg_bot.registries import DEFAULT_RULESETS
 
 
 def flat_data():
@@ -182,8 +183,8 @@ def test_editor_and_content_contract_are_flat_and_json_only():
                                     settings)
     with pytest.raises(TypeError):
         ruleset.packet_editor(GameSettings())
-    with pytest.raises(LookupError):
-        DEFAULT_RULESETS.get("7o3x", 1)  # no unusable selectable runtime
+    # Activation: the shipped runtime is registered in the single composition owner.
+    assert DEFAULT_RULESETS.get("7o3x", 1) == ruleset
 
 
 def test_assignment_uses_every_question_in_placement_order_independent_of_seed():

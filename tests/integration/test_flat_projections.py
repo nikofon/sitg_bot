@@ -1,7 +1,9 @@
 """Backend Ladder 7o3x settings/discovery/listing/profile/statistics projections.
 
-Descriptor activation stays dormant: every 7o3x descriptor row and registry used
-here is explicitly injected test state, deactivated again during cleanup.
+Descriptor rows and registries used here are explicitly injected test state.
+Rows the fixture creates are deactivated during cleanup; rows that already exist
+(production descriptors registered by migration 0025) are restored to their prior
+state instead, so activation survives test teardown.
 """
 
 import secrets
@@ -60,12 +62,33 @@ SI_ONLY_MESSAGE_TIMINGS = (
 
 
 class _Descriptors:
-    """Explicit injected descriptor state; production registration stays dormant."""
+    """Explicit injected descriptor state with exact generated-record ownership.
 
-    def __init__(self, ruleset_id: UUID, ladder_v2_id: UUID, classic_v2_id: UUID) -> None:
+    ``created`` marks rows this fixture inserted; only those are deactivated on
+    cleanup. Pre-existing rows (e.g. production descriptors registered by
+    migration 0025) keep their prior ``active`` flag and ``rules``.
+    """
+
+    def __init__(
+        self,
+        ruleset_id: UUID,
+        ladder_v2_id: UUID,
+        classic_v2_id: UUID,
+        *,
+        ruleset_created: bool,
+        ladder_created: bool,
+        classic_created: bool,
+        ladder_prior: tuple[bool, dict] | None,
+        classic_prior: tuple[bool, dict] | None,
+    ) -> None:
         self.ruleset_id = ruleset_id
         self.ladder_v2_id = ladder_v2_id
         self.classic_v2_id = classic_v2_id
+        self.ruleset_created = ruleset_created
+        self.ladder_created = ladder_created
+        self.classic_created = classic_created
+        self.ladder_prior = ladder_prior
+        self.classic_prior = classic_prior
 
 
 async def _activate_descriptors(database: Database) -> _Descriptors:
@@ -76,6 +99,7 @@ async def _activate_descriptors(database: Database) -> _Descriptors:
                 GameRulesetVersionRecord.version == 1,
             )
         )
+        ruleset_created = ruleset is None
         if ruleset is None:
             ruleset = GameRulesetVersionRecord(
                 key=FLAT_RULESET_KEY, version=1, name="Test only", active=True,
@@ -96,33 +120,53 @@ async def _activate_descriptors(database: Database) -> _Descriptors:
             (version.key, version.version): version for version in rows
         }
         injected = []
+        created = {}
+        prior: dict[str, tuple[bool, dict] | None] = {}
         for key in ("ladder", "classic"):
             existing = versions.get((key, 2))
             rules = {**versions[(key, 1)].rules,
                      "compatible_rulesets": ["si", FLAT_RULESET_KEY]}
             if existing is not None:
+                created[key] = False
+                prior[key] = (existing.active, dict(existing.rules))
                 existing.rules = rules
                 existing.active = True
                 injected.append(existing)
             else:
+                created[key] = True
+                prior[key] = None
                 injected.append(TournamentTypeVersionRecord(
                     key=key, version=2, name=key.capitalize(), active=True, rules=rules,
                 ))
         session.add_all(injected)
         await session.flush()
-        return _Descriptors(ruleset.id, injected[0].id, injected[1].id)
+        return _Descriptors(
+            ruleset.id, injected[0].id, injected[1].id,
+            ruleset_created=ruleset_created,
+            ladder_created=created["ladder"],
+            classic_created=created["classic"],
+            ladder_prior=prior["ladder"],
+            classic_prior=prior["classic"],
+        )
 
 
 async def _deactivate_descriptors(database: Database, state: _Descriptors) -> None:
     async with database.transaction() as session:
-        for model, identity in (
-            (GameRulesetVersionRecord, state.ruleset_id),
-            (TournamentTypeVersionRecord, state.ladder_v2_id),
-            (TournamentTypeVersionRecord, state.classic_v2_id),
-        ):
-            record = await session.get(model, identity)
+        if state.ruleset_created:
+            record = await session.get(GameRulesetVersionRecord, state.ruleset_id)
             if record is not None:
                 record.active = False
+        for identity, created, prior in (
+            (state.ladder_v2_id, state.ladder_created, state.ladder_prior),
+            (state.classic_v2_id, state.classic_created, state.classic_prior),
+        ):
+            record = await session.get(TournamentTypeVersionRecord, identity)
+            if record is None:
+                continue
+            if created:
+                record.active = False
+            elif prior is not None:
+                record.active, record.rules = prior[0], prior[1]
 
 
 async def _creation_token(

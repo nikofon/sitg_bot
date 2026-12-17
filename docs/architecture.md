@@ -44,7 +44,7 @@ All Python paths below are relative to [src/sitg_bot](../src/sitg_bot).
 | Tournament roles, registration, policy, access | `services/tournaments.py`, `services/tournament_profiles.py` | [Tournaments](tournaments.md) |
 | Packet import, publication, revisions, authorship | `domain/packet.py`, `services/packets.py`, `storage/packets.py` | [Packet administration](packet-administration.md) |
 | Assembly, validation, exposure planning, matching | `services/matchmaking.py`, `services/ruleset_content.py` | [Lobbies and assignment](lobby-architecture.md) |
-| SI progression, answers, scoring, appeals | `domain/game*.py`, `services/persistent_game.py` | [Game rulesets and execution](game-rulesets.md) |
+| SI progression, answers, scoring, appeals | `domain/game*.py`, `services/persistent_game.py`, `registries.py` | [Game rulesets and execution](game-rulesets.md) |
 | Persistence and cross-cutting invariants | `storage/models.py`, `storage/database.py`, [migrations](../migrations) | [Data model and invariants](data-rules.md) |
 | Rating, trust, analytics, privacy helpers | `domain/rating.py`, `services/trust.py`, `services/privacy.py` | [Ratings, trust, and statistics](data-and-statistics.md) |
 | Startup, migrations, diagnostics, tests, CLI tools | `config.py`, `__main__.py`, [pyproject.toml](../pyproject.toml) | [Development and operations](database-operations.md) |

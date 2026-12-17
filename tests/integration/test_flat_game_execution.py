@@ -1,4 +1,4 @@
-"""Real PostgreSQL execution via explicit dormant 7o3x/Ladder registries."""
+"""Real PostgreSQL execution via explicitly injected 7o3x/Ladder registries."""
 
 import asyncio
 from datetime import timedelta
@@ -538,14 +538,24 @@ async def test_flat_execution_enforces_parameter_capacity_and_ladder_only(execut
                                 tournament_id=fixture.tournament_id)
     async with database.transaction() as session:
         tournament = await session.get(TournamentRecord, fixture.tournament_id)
+        ladder_version_id = tournament.type_version_id
         tournament.type_version_id = await session.scalar(select(TournamentTypeVersionRecord.id)
                                                          .where(TournamentTypeVersionRecord.key
-                                                                == "classic"))
-    async with database.sessions() as session:
-        with pytest.raises(ValueError, match="Ladder tournaments only"):
-            await TournamentService(database, rulesets=RULESETS).context(
-                session, fixture.tournament_id,
-            )
+                                                                == "classic",
+                                                                TournamentTypeVersionRecord.version
+                                                                == 1))
+    try:
+        async with database.sessions() as session:
+            with pytest.raises(ValueError, match="Ladder tournaments only"):
+                await TournamentService(database, rulesets=RULESETS).context(
+                    session, fixture.tournament_id,
+                )
+    finally:
+        # Never leave an impossible classic+7o3x pin in the shared database: the
+        # durable notification reconciliation parses every active tournament.
+        async with database.transaction() as session:
+            tournament = await session.get(TournamentRecord, fixture.tournament_id)
+            tournament.type_version_id = ladder_version_id
 
 
 async def test_late_acceptance_neutralizes_earlier_win_and_restores_current_opportunity(execution):

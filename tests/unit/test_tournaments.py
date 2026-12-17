@@ -5,7 +5,7 @@ from uuid import UUID
 
 import pytest
 
-from sitg_bot.domain.game_rulesets import DEFAULT_RULESETS
+from sitg_bot.registries import DEFAULT_RULESETS
 from sitg_bot.services.tournaments import (
     TournamentListItem,
     TournamentService,

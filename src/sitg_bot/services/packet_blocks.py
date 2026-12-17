@@ -8,14 +8,11 @@ from uuid import UUID
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sitg_bot.domain.game_rulesets import DEFAULT_RULESETS, GameRulesetRegistry
+from sitg_bot.domain.game_rulesets import GameRulesetRegistry
 from sitg_bot.domain.packet import FLAT_PACKET_SCHEMA
+from sitg_bot.registries import DEFAULT_CONTENT_ADAPTERS, DEFAULT_RULESETS
 from sitg_bot.services.packet_catalogue import background_packet_batch, matches_packet
-from sitg_bot.services.ruleset_content import (
-    DEFAULT_CONTENT_ADAPTERS,
-    PacketSelection,
-    RulesetContentRegistry,
-)
+from sitg_bot.services.ruleset_content import PacketSelection, RulesetContentRegistry
 from sitg_bot.services.tournaments import TournamentService
 from sitg_bot.storage.authorship import packet_author_ids
 from sitg_bot.storage.content import flat_question_counts

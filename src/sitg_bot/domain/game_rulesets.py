@@ -374,4 +374,5 @@ class GameRulesetRegistry:
             raise LookupError(f"Unsupported game ruleset: {key} version {version}") from error
 
 
-DEFAULT_RULESETS = GameRulesetRegistry((SIGameRuleset(),))
+# The default registry composition lives in sitg_bot.registries: this module cannot
+# import domain/seven_o_three_x.py, which imports these shared contracts.

@@ -11,7 +11,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sitg_bot.domain.game_rulesets import DEFAULT_RULESETS, GameRulesetRegistry
+from sitg_bot.domain.game_rulesets import GameRulesetRegistry
 from sitg_bot.domain.packet import (
     FLAT_PACKET_SCHEMA,
     SIMILAR_PACKET_QUESTION_FRACTION,
@@ -28,6 +28,7 @@ from sitg_bot.packet_import import (
     packet_data,
     packets_from_document_bytes,
 )
+from sitg_bot.registries import DEFAULT_RULESETS
 from sitg_bot.services.author_exposure import (
     burn_author_content,
     lock_author_exposure,

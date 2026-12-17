@@ -1,4 +1,4 @@
-"""Dormant flat packet backend, using explicit registries, never selectable game creation."""
+"""Flat packet backend on explicitly injected registries (identical to the defaults)."""
 
 import json
 from dataclasses import replace
@@ -67,8 +67,9 @@ def flat_packet():
 
 
 async def flat_fixture(database, *, player_count=4):
-    # Reuse the established identity/tournament fixture, then privately inject the
-    # dormant descriptor and parameters. This is not a product compatibility choice.
+    # Reuse the established identity/tournament fixture, then privately pin the
+    # registered descriptor and flat parameters. This is not a product compatibility
+    # choice: classic/SI tournaments are never rewritten.
     fixture = await tournament_fixture(database, player_count=player_count)
     async with database.transaction() as session:
         ruleset = await session.scalar(select(GameRulesetVersionRecord).where(

@@ -15,11 +15,7 @@ from sitg_bot.domain.game_deadlines import (
     PAUSED_GAME_INACTIVITY_TIMEOUT,
     REMAINING_PLAYERS_JOIN_TIMEOUT,
 )
-from sitg_bot.domain.game_rulesets import (
-    DEFAULT_RULESETS,
-    AssignmentPlan,
-    GameRulesetRegistry,
-)
+from sitg_bot.domain.game_rulesets import AssignmentPlan, GameRulesetRegistry
 from sitg_bot.domain.game_settings import GameSettings, announcement_tokens
 from sitg_bot.domain.packet import Question
 from sitg_bot.domain.rating import (
@@ -37,13 +33,10 @@ from sitg_bot.domain.seven_o_three_x import (
     recalculate_answers,
 )
 from sitg_bot.domain.seven_o_three_x_settings import SevenOThreeXSettings
+from sitg_bot.registries import DEFAULT_CONTENT_ADAPTERS, DEFAULT_RULESETS
 from sitg_bot.services.author_exposure import lock_author_exposure
 from sitg_bot.services.reliable_delivery import TransactionalOutbox
-from sitg_bot.services.ruleset_content import (
-    DEFAULT_CONTENT_ADAPTERS,
-    PacketSelection,
-    RulesetContentRegistry,
-)
+from sitg_bot.services.ruleset_content import PacketSelection, RulesetContentRegistry
 from sitg_bot.services.tournaments import TournamentService
 from sitg_bot.storage.database import Database
 from sitg_bot.storage.models import (

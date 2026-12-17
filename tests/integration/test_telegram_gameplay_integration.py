@@ -1042,7 +1042,7 @@ async def test_theme_commentary_is_announced_between_theme_and_first_question(da
 
 
 async def flat_assigned_game(database, *, correct_target=2, incorrect_target=1):
-    """A dormant-registry flat Ladder game with immediate timings for delivery tests."""
+    """An explicit-registry flat Ladder game with immediate timings for delivery tests."""
     fixture, packets = await flat_fixture(database, player_count=3)
     content = FlatPacket(
         "Delivery packet",

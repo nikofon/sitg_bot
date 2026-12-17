@@ -6,7 +6,6 @@ from zipfile import ZipFile
 
 import pytest
 
-from sitg_bot.domain.game_rulesets import DEFAULT_RULESETS
 from sitg_bot.domain.packet import FlatPacket, Question
 from sitg_bot.packet_export import library_docx
 from sitg_bot.packet_import import (
@@ -16,8 +15,8 @@ from sitg_bot.packet_import import (
     packet_to_json,
     packets_from_document_bytes,
 )
+from sitg_bot.registries import DEFAULT_CONTENT_ADAPTERS, DEFAULT_RULESETS
 from sitg_bot.services.packets import PacketAdminService
-from sitg_bot.services.ruleset_content import DEFAULT_CONTENT_ADAPTERS
 
 
 def flat():
@@ -116,7 +115,18 @@ def test_flat_docx_export_numbers_positions_without_themes_or_values():
     assert "Author" in document and "Answer" in document
 
 
-def test_incomplete_gameplay_remains_unregistered():
+def test_default_registries_activate_flat_ruleset_and_keep_si_isolated():
+    # One composition owner (sitg_bot.registries) registers both shipped rulesets;
+    # every default-constructed consumer sees the identical activated registries.
+    assert DEFAULT_RULESETS.get("7o3x", 1).key == "7o3x"
+    assert DEFAULT_CONTENT_ADAPTERS.get("7o3x", 1).key == "7o3x"
+    assert DEFAULT_RULESETS.get("si", 1).key == "si"
+    assert DEFAULT_CONTENT_ADAPTERS.get("si", 1).key == "si"
+    # SI stays exactly versioned: no reinterpreted or extra SI registrations.
     for registry in (DEFAULT_RULESETS, DEFAULT_CONTENT_ADAPTERS):
         with pytest.raises(LookupError):
-            registry.get("7o3x", 1)
+            registry.get("si", 2)
+        with pytest.raises(LookupError):
+            registry.get("7o3x", 2)
+        with pytest.raises(LookupError):
+            registry.get("classic", 1)

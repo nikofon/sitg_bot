@@ -1,4 +1,4 @@
-"""Dormant 7o3x v1 contracts; activation awaits combined creation/delivery integration."""
+"""7o3x v1 contracts; registered in sitg_bot.registries and pinned by descriptor migration."""
 
 from __future__ import annotations
 
@@ -167,7 +167,7 @@ def packet_play_unit(
 
 @dataclass(frozen=True, slots=True)
 class SevenOThreeXRuleset:
-    """Parameter, content and assignment contract; deliberately absent from DEFAULT_RULESETS.
+    """Parameter, content and assignment contract; composed into DEFAULT_RULESETS.
 
     The persistent host uses the counter reduction/ranking contract above instead of SI's
     scalar score/value methods. Only Ladder is supported by tournament compatibility checks.
