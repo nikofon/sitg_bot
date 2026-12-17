@@ -1041,9 +1041,12 @@ async def handle_manager_tournament_action(
             tournament_id=str(selected.id),
             maximum_bytes=int(eligibility["maximum_bytes"]),
         )
+        # JSON-only rulesets advertise upload_prompt; SI keeps the document prompt.
         await send_message_model(
             message,
-            MessageModel(localization.text("packet_upload.document_prompt", locale)),
+            MessageModel(localization.text(
+                "packet_upload.json_prompt" if eligibility.get("upload_prompt")
+                else "packet_upload.document_prompt", locale)),
         )
         return
     if manager_tournament_action == "manager.tournament.profile" and launch_links is not None:

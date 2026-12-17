@@ -251,7 +251,16 @@ packet IDs. **Add existing packet** looks up an ID from another managed tourname
 metadata before confirmation or cancellation. **Reupload** prepares a correction draft from the
 card's adopted version (`expected_version`), then shows a status card with the returned Telegram
 intake link where the corrected file is sent; the reused draft editor confirms publication with
-the displayed draft revision. Published fields stay locked
+the displayed draft revision. Flat `7o3x.packet.v1` drafts and published versions are discriminated
+through the editor descriptor's `page_collection` and the packet's `schema`: the editor renders one
+ordered question list with real positional labels — no theme pages, no point-value controls and no
+synthetic theme wrapper — using correction paths `questions.<zero-based-index>.<field>`, with
+substitution offered only for question text, primary answer and accepted/rejected answers. Shared
+metadata, author search/association/namesakes, tester slots and bindings, edit classifications,
+optimistic versions, save reminders and publish/reject/confirm flows are reused unchanged, and SI
+rendering with `themes.` paths is preserved. Flat reupload uses a JSON-only confirmation and intake
+note, and the **Add existing packet** preview omits the theme row when the packet reports no theme
+count. Published fields stay locked
 until an edit classification is selected; save validates actual changes atomically.
 See [packet administration](packet-administration.md) for identity and propagation rules.
 
@@ -270,6 +279,15 @@ inserted before theme 1 (names only, never profile links); theme numbering and q
 indices stay unchanged, and packets without testers keep the existing reader. Download
 queues a DOCX in Telegram that includes testers before themes. Both actions recheck
 access and request confirmation before burning fresh content.
+The reader discriminates pages by shape: flat `{kind: "questions"}` pages (schema
+`7o3x.packet.v1`) render as a single “Questions” page numbered by each question's real
+1-based position, with shared fields, author-profile links and revision-keyed statistics —
+no theme titles and no synthetic point values; tester page zero, confirmation and download
+behavior are shared with SI. Unknown page kinds render a safe unsupported notice rather
+than being interpreted as flat or SI. Flat cards show the real backend `question_count`
+and whole-packet freshness instead of fresh/total theme counters (a flat play unit is the
+entire packet, never one question); SI cards keep the theme counters. Library cards and
+view responses expose `content_schema`, `ruleset_key` and `ruleset_version`.
 
 **Ongoing games:** active lobbies and observable games from the viewer's tournaments
 (opened from the player menu's "Ongoing games" button). Lobby cards show the tournament,

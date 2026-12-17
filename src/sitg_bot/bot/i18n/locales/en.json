@@ -451,6 +451,8 @@
   "unsupported.prompt": "A response to the current question is expected.",
   "packet_upload.reupload_prompt": "Send ONE DOCX, PDF or JSON file containing the corrected packet. Keep the same number of themes and questions in each theme. You can review and edit it before confirming; published content stays unchanged until then. Use /cancel to cancel file intake.",
   "packet_upload.document_prompt": "Upload DOCX or PDF files containing one or more packets. You can send several files one after another or as an album; each file is imported separately. Each packet will have its own preview. Use /cancel to finish.",
+  "packet_upload.json_prompt": "Upload JSON files containing one or more packets with schema 7o3x.packet.v1 and ordered questions; this tournament does not accept DOCX or PDF. You can send several files one after another or as an album; each file is imported separately. Each packet will have its own preview. Use /cancel to finish.",
+  "packet_upload.reupload_json_prompt": "Send ONE JSON file containing the corrected packet with schema 7o3x.packet.v1. Keep the same number of questions in the same order. You can review and edit it before confirming; published content stays unchanged until then. Use /cancel to cancel file intake.",
   "packet_upload.file_invalid": "Send a file whose name ends in .docx or .pdf.",
   "packet_upload.file_too_large": "The file is too large. Maximum size: {maximum_mb} MB.",
   "packet_upload.result": "<b>{name}</b>\nRuleset: <code>{ruleset}</code>\nThemes: {themes}\nQuestions: {questions}\nDetected authors: {authors}\n\n<b>Warnings ({warning_count})</b>\n{warnings}\n\n<b>Errors ({error_count})</b>\n{errors}",

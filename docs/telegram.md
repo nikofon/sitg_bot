@@ -131,9 +131,12 @@ Upload checks tournament permission before accepting a bounded file; it reports 
 counts, and authors, then offers authorized preview/edit, publish, or reject actions. The
 upload session accepts several files — sent one after another or as a Telegram media group;
 each file is imported separately into the same tournament until `/cancel` ends the session.
+The upload prompt follows the tournament's ruleset eligibility: the dormant 7o3x ruleset
+shows a JSON-only prompt (schema `7o3x.packet.v1`) instead of the DOCX/PDF document prompt.
 Manager packet modification uses the Mini App. Packet reupload starts there through an
 actor-authorized `/start reupload_<draft-id>` link, then accepts exactly one file for that
-draft and adopted version. Successful intake exits the session and sends the same upload
+draft and adopted version. A flat 7o3x reupload prompts for ONE ordered-question JSON file
+instead of the SI theme/question-count document prompt. Successful intake exits the session and sends the same upload
 preview/edit and publish/reject controls. Reupload publish controls pin the displayed draft
 revision; after editing, confirmation must use the updated editor revision. `/cancel` stops
 intake without changing published content. Remaining placeholder destinations are tracked

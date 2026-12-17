@@ -197,6 +197,19 @@ async def test_empty_management_lists(management_database, packets, players):
     assert all(packet.player_access == () for packet in view.packets)
 
 
+async def test_management_packets_expose_content_schema(management_database):
+    database = management_database
+    fixture = seed(database, packets=2, players=1)
+    database.update(m.PacketVersionRecord, m.PacketVersionRecord.name == "Packet 001",
+                    content_schema="7o3x.packet.v1")
+    service = TournamentService(database)
+    view = await service.manager_management(fixture.tournament_id, fixture.manager_id,
+                                            include_player_access=False)
+    assert {packet.name: packet.content_schema for packet in view.packets} == {
+        "Packet 000": "si.packet.v1", "Packet 001": "7o3x.packet.v1",
+    }
+
+
 @pytest.mark.parametrize("type_key", ["ladder", "classic"])
 @pytest.mark.parametrize("moderation", ["normal", "halted", "abolished"])
 @pytest.mark.parametrize("manager_revoked", [False, True])

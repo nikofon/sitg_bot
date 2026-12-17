@@ -2326,6 +2326,192 @@ describe("MiniAppShell", () => {
     expect(root.textContent).toContain("The packet was published");
   });
 
+  const flatQuestion = (text: string, authors: string[]) => ({
+    form: "", text, answer: "Answer", accepted_answers: [], rejected_answers: [],
+    commentary: "", source: "", author: authors.join(", "), authors,
+  });
+  const flatEditorDescriptor = {
+    schema: "7o3x.packet.v1", page_collection: "questions",
+    packet_fields: ["name", "language", "lead_author", "year", "testers"],
+    question_fields: ["form", "text", "answer", "accepted_answers", "rejected_answers",
+      "commentary", "source", "authors"],
+    import_formats: ["json"],
+  };
+  const flatManagementResource = {
+    kind: "manager_management", state: "ready",
+    sections: ["general", "packet_management"], settings_version: 1, finalized_at: null,
+    registration_scheduled_open: false, registration_open: false,
+    registration_open_override: null, registration_count: 0, approved_count: 0,
+    participant_count: 0, packet_count: 1, available_actions: ["packet_management"],
+    registrations: [],
+    packets: [{ assignment_id: "a-1", packet_id: "p-1", packet_version_id: "version-1",
+      name: "Flat packet", version: 2, player_access: [], content_schema: "7o3x.packet.v1" }],
+    tournament: {
+      id: "tournament-1", name: "Managed Cup", slug: "managed-cup", status: "active",
+      phase: "ongoing", visibility: "private", language: "en", payment_type: "free",
+      pricing_plans: [], registration_open: false, authors: [], type_key: "ladder",
+      type_version: 1, ruleset_key: "7o3x", ruleset_version: 1, managed: true,
+      policy_version: 1, available_actions: [],
+    },
+  };
+
+  it("renders and saves a flat 7o3x draft editor with ordered unvalued questions", async () => {
+    window.history.replaceState({}, "", "/manager/packets/opaque-reference/edit");
+    const resource = {
+      kind: "packet_draft", state: "ready",
+      draft_id: "00000000-0000-0000-0000-000000000021",
+      version: 1, status: "awaiting_confirmation", source_filename: "flat.json",
+      ruleset_key: "7o3x", ruleset_version: 1, errors: [], warnings: [],
+      can_publish: true, can_reject: true,
+      packet: {
+        name: "Flat packet", language: "und", lead_author: "", year: null,
+        schema: "7o3x.packet.v1",
+        questions: [flatQuestion("First flat", ["Ada"]), flatQuestion("Second flat", ["Grace"])],
+        testers: ["Ivan Tester"],
+      },
+      editor: flatEditorDescriptor,
+      author_bindings: {}, lead_author_id: null, associated_authors: [],
+      detected_testers: ["Ivan Tester"], tester_bindings: {}, associated_testers: [],
+    };
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(response({ csrf_token: "csrf-test-token", expires_at: "2099-01-01T00:00:00Z", locale: "en" }))
+      .mockResolvedValueOnce(response({ locale: "en", authorization: { allowed: true }, resource }))
+      .mockResolvedValueOnce(response({ ...resource, version: 2 }));
+    const root = document.createElement("div");
+    document.body.append(root);
+    shell = new MiniAppShell(root, new ApiClient("signed-init-data", fetcher), new Router(), new FakePlatform(), false);
+
+    shell.start();
+    await vi.waitFor(() => expect(root.querySelector("form.packet-editor")).not.toBeNull());
+    // Ordered flat questions replace theme pages; no value control is fabricated.
+    expect(root.querySelector(".packet-page-nav strong")!.textContent).toBe("Questions (2)");
+    expect(root.querySelector("[data-theme-field]")).toBeNull();
+    expect(root.querySelector("[data-question-field=value]")).toBeNull();
+    expect(Array.from(root.querySelectorAll(".packet-questions fieldset legend")).map((legend) => legend.textContent))
+      .toEqual(["Question 1 / 2", "Question 2 / 2"]);
+    // The shared testers section owns tester editing even though packet_fields lists it.
+    expect(root.querySelectorAll("[data-field=testers]")).toHaveLength(1);
+    expect(root.querySelector<HTMLTextAreaElement>("[data-field=testers]")!.value).toBe("Ivan Tester");
+    expect(Array.from(root.querySelectorAll("[data-packet-author] h3")).map((item) => item.textContent))
+      .toEqual(["Ada", "Grace"]);
+    const text = root.querySelector<HTMLTextAreaElement>("[data-question-field=text]")!;
+    text.value = "First corrected flat";
+    text.dispatchEvent(new Event("change", { bubbles: true }));
+    (root.querySelector("form.packet-editor") as HTMLFormElement).requestSubmit();
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+    expect(fetcher.mock.calls[2]?.[0]).toBe("/api/miniapp/manager/packets/opaque-reference");
+    const submitted = JSON.parse(String(fetcher.mock.calls[2]?.[1]?.body));
+    expect(submitted.expected_version).toBe(1);
+    expect(submitted.content.schema).toBe("7o3x.packet.v1");
+    expect(submitted.content).not.toHaveProperty("themes");
+    expect(submitted.content.questions[0].text).toBe("First corrected flat");
+    expect(submitted.content.questions[1].text).toBe("Second flat");
+    expect(submitted.content.questions[0]).not.toHaveProperty("value");
+    expect(submitted.tester_bindings).toEqual({});
+  });
+
+  it("classifies flat published corrections and substitutions with positional paths", async () => {
+    window.history.replaceState({}, "", "/manager/tournaments/opaque-reference/management");
+    const editor = {
+      assignment_id: "a-1", version: 2, errors: [], warnings: [],
+      content_schema: "7o3x.packet.v1",
+      field_author_ids: { lead_author: null, "questions.0.authors": [] },
+      associated_authors: [], associated_testers: [], tester_bindings: {},
+      packet: {
+        name: "Flat packet", language: "und", year: null, lead_author: "",
+        schema: "7o3x.packet.v1", questions: [flatQuestion("Old text", ["Ada"])], testers: [],
+      },
+      editor: flatEditorDescriptor,
+    };
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(response({ csrf_token: "csrf-test-token", expires_at: "2099-01-01T00:00:00Z", locale: "en" }))
+      .mockResolvedValueOnce(response({ locale: "en", authorization: { allowed: true }, resource: flatManagementResource }))
+      .mockResolvedValueOnce(response(editor))
+      .mockResolvedValueOnce(response({
+        kind: "manager_management", state: "ready", sections: ["packet_management"],
+        settings_version: 1, registration_scheduled_open: false, registration_open: false,
+        registration_count: 0, approved_count: 0, participant_count: 0, packet_count: 1,
+        available_actions: ["packet_management"], registrations: [],
+        packets: [{ assignment_id: "a-1", packet_id: "p-1", name: "Flat packet", version: 3, player_access: [] }],
+        tournament: {},
+      }));
+    const root = document.createElement("div");
+    document.body.append(root);
+    shell = new MiniAppShell(root, new ApiClient("signed-init-data", fetcher), new Router(), new FakePlatform(), false);
+
+    shell.start();
+    await vi.waitFor(() => expect(root.querySelector(".management-section-nav button")).not.toBeNull());
+    Array.from(root.querySelectorAll<HTMLButtonElement>(".management-section-nav button"))
+      .find((button) => button.textContent === "Packet management")!.click();
+    await vi.waitFor(() => expect(root.querySelector(".lobby-packet-card")).not.toBeNull());
+    Array.from(root.querySelectorAll<HTMLButtonElement>(".lobby-packet-card button"))
+      .find((button) => button.textContent === "Modify")!.click();
+    await vi.waitFor(() => expect(root.querySelector("form.packet-editor")).not.toBeNull());
+    const text = root.querySelector<HTMLTextAreaElement>("[data-question-field=text]")!;
+    expect(text.disabled).toBe(true);
+    // Text supports substitution; commentary stays correction-only, like SI questions.
+    expect(text.parentElement!.querySelectorAll(".packet-change-button")).toHaveLength(2);
+    const commentary = root.querySelector<HTMLTextAreaElement>("[data-question-field=commentary]")!;
+    expect(commentary.parentElement!.querySelectorAll(".packet-change-button")).toHaveLength(1);
+    expect(commentary.parentElement!.querySelector(".is-substitution")).toBeNull();
+    text.parentElement!.querySelector<HTMLButtonElement>(".is-substitution")!.click();
+    expect(text.disabled).toBe(false);
+    text.value = "Replaced text";
+    commentary.parentElement!.querySelector<HTMLButtonElement>(".is-correction")!.click();
+    commentary.value = "New note";
+    (root.querySelector("form.packet-editor") as HTMLFormElement).requestSubmit();
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(4));
+    expect(fetcher.mock.calls[3]?.[0]).toBe("/api/miniapp/manager/tournaments/opaque-reference/packets/a-1/save");
+    const submitted = JSON.parse(String(fetcher.mock.calls[3]?.[1]?.body));
+    expect(submitted.expected_version).toBe(2);
+    expect(submitted.changes).toEqual({ "questions.0.text": "substitution", "questions.0.commentary": "correction" });
+    expect(submitted.content.questions[0].text).toBe("Replaced text");
+    expect(submitted.content.questions[0].commentary).toBe("New note");
+  });
+
+  it("shows the JSON-only reupload confirmation and intake note for flat packets", async () => {
+    window.history.replaceState({}, "", "/manager/tournaments/opaque-reference/management");
+    const confirmMessages: string[] = [];
+    vi.spyOn(window, "confirm").mockImplementation((message?: string | undefined) => {
+      confirmMessages.push(String(message));
+      return true;
+    });
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(response({ csrf_token: "csrf-test-token", expires_at: "2099-01-01T00:00:00Z", locale: "en" }))
+      .mockResolvedValueOnce(response({ locale: "en", authorization: { allowed: true }, resource: flatManagementResource }))
+      .mockResolvedValueOnce(response({
+        draft_id: "00000000-0000-0000-0000-000000000022", version: 1, status: "uploaded",
+        ruleset_key: "7o3x", ruleset_version: 1,
+        reupload_target: {
+          tournament_id: "tournament-1", assignment_id: "a-1", packet_id: "p-1",
+          packet_version_id: "version-1", expected_version: 2,
+        },
+        intake_url: "https://t.me/bot?start=reupload_flat",
+      }));
+    const root = document.createElement("div");
+    document.body.append(root);
+    shell = new MiniAppShell(root, new ApiClient("signed-init-data", fetcher), new Router(), new FakePlatform(), false);
+
+    shell.start();
+    await vi.waitFor(() => expect(root.querySelector(".management-section-nav button")).not.toBeNull());
+    Array.from(root.querySelectorAll<HTMLButtonElement>(".management-section-nav button"))
+      .find((button) => button.textContent === "Packet management")!.click();
+    await vi.waitFor(() => expect(root.querySelector(".lobby-packet-card")).not.toBeNull());
+    Array.from(root.querySelectorAll<HTMLButtonElement>(".lobby-packet-card button"))
+      .find((button) => button.textContent === "Reupload")!.click();
+    await vi.waitFor(() => expect(root.querySelector("a.primary-button")).not.toBeNull());
+    // The flat confirmation never asks for per-theme counts; the intake card is JSON-only.
+    expect(confirmMessages[0]).toContain("same number of questions in the same order");
+    expect(confirmMessages[0]).not.toContain("themes");
+    expect(root.textContent).toContain("7o3x.packet.v1");
+    expect(root.textContent).not.toContain("DOCX and PDF are supported");
+    expect(root.querySelector<HTMLAnchorElement>("a.primary-button")!.getAttribute("href"))
+      .toBe("https://t.me/bot?start=reupload_flat");
+  });
+
   it("saves published tester corrections with classification and bindings", async () => {
     window.history.replaceState({}, "", "/manager/tournaments/opaque-reference/management");
     const question = {

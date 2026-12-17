@@ -41,7 +41,8 @@ Each question requires integer `value`, `text`, and `answer`; optional fields ar
 lists replace them. Legacy `author` strings denote one person; `authors` takes precedence. Use
 `packet_to_json`/`packet_from_data` in the importer as the serialization contract.
 Uploads also accept an array of packet objects. JSON remains supported internally but is
-not advertised in Telegram's upload prompt.
+not advertised in the SI Telegram upload prompt; the dormant 7o3x ruleset instead shows a
+JSON-only upload/reupload prompt derived from its upload eligibility.
 
 A theme may optionally start with one zero-point question (`"value": 0`), followed by
 its usual increasing positive values. DOCX/PDF use `0. [answer form] Question text`.
@@ -80,8 +81,12 @@ file and combined interpreted-content limits. These are separate from per-game S
 `FlatPacket`, `flat_packet_from_data` and `packet_to_json` implement `7o3x.packet.v1`.
 JSON intake, drafts, publication/revisions, author/tester exposure and library backend
 projections support this content through explicitly injected ruleset/content registries.
-**7o3x is not activated or selectable:** persistent gameplay and browser/Telegram surfaces
-are separate integration work. The dedicated parser requires an object of this shape:
+The Mini App packet editor and library presentation consume these flat contracts
+(see [mini-app](mini-app.md)); library cards add a narrow flat-only `question_count`
+projection, and management packet cards expose `content_schema` for reupload prompts.
+**7o3x is not activated or selectable:** persistent gameplay and the remaining
+browser/Telegram surfaces are separate integration work. The dedicated parser requires an
+object of this shape:
 
 ```json
 {

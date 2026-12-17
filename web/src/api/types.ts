@@ -300,6 +300,7 @@ export interface ManagementPacket {
   lead_author?: string | null;
   authors?: string[];
   released?: boolean;
+  content_schema?: string | null;
 }
 
 export interface TournamentSubscriptions {
@@ -497,7 +498,7 @@ export interface TournamentRegistrationPayload {
 }
 
 export interface PacketQuestion {
-  value: number;
+  value?: number;
   form: string;
   text: string;
   answer: string;
@@ -510,6 +511,8 @@ export interface PacketQuestion {
   author_ids?: string[];
   id?: string | null;
   author_id?: string | null;
+  position?: number;
+  logical_id?: string;
 }
 
 export interface PacketTheme {
@@ -520,22 +523,28 @@ export interface PacketTheme {
   questions: PacketQuestion[];
 }
 
+export const FLAT_PACKET_SCHEMA = "7o3x.packet.v1";
+
 export interface PacketContent {
   name: string;
   language: string;
   lead_author: string;
   year: number | null;
-  themes: PacketTheme[];
+  /** Flat 7o3x content carries schema + ordered questions instead of themes. */
+  schema?: string;
+  themes?: PacketTheme[];
+  questions?: PacketQuestion[];
   testers?: string[];
 }
 
 export interface PacketEditorDescriptor {
   schema: string;
-  page_collection: "themes";
+  page_collection: "themes" | "questions";
   packet_fields: string[];
-  theme_fields: string[];
+  theme_fields?: string[];
   question_fields: string[];
-  question_values: number[];
+  question_values?: number[];
+  import_formats?: string[];
 }
 
 export interface ReuploadTarget {
@@ -553,6 +562,7 @@ export interface PacketDraftResource {
   version: number;
   status: string;
   source_filename: string;
+  content_schema?: string;
   ruleset_key: string;
   ruleset_version: number;
   errors: string[];
@@ -671,6 +681,10 @@ export interface LibraryPacket {
   published_at: string;
   lead_author: string;
   authors: string[];
+  content_schema?: string;
+  ruleset_key?: string;
+  ruleset_version?: number;
+  question_count?: number | null;
   fresh_play_unit_count: number;
   total_play_unit_count: number;
   tournaments: Array<{ id: string; name: string; slug: string; role: "player" | "manager" }>;
@@ -682,7 +696,8 @@ export interface LibraryResource {
   items: LibraryPacket[];
 }
 
-export interface LibraryPage {
+export interface LibraryThemePage {
+  kind?: undefined;
   title: string;
   author: string;
   authors?: string[];
@@ -691,6 +706,20 @@ export interface LibraryPage {
   author_id?: string | null;
   questions: PacketQuestion[];
 }
+
+export interface LibraryQuestionsPage {
+  kind: "questions";
+  content_schema: string;
+  questions: PacketQuestion[];
+}
+
+/** Unknown future page kinds must render safely, never as flat or SI content. */
+export interface LibraryUnknownPage {
+  kind: string;
+  content_schema?: string;
+}
+
+export type LibraryPage = LibraryThemePage | LibraryQuestionsPage | LibraryUnknownPage;
 
 export interface LibraryQuestionStatistics {
   views: number;
@@ -704,7 +733,7 @@ export interface LibraryQuestionStatistics {
 
 export type LibraryAccess =
   | { confirmation_required: true; fresh_unit_count: number }
-  | { confirmation_required: false; name: string; pages: LibraryPage[]; testers?: string[]; statistics?: Record<string, LibraryQuestionStatistics> }
+  | { confirmation_required: false; name: string; pages: LibraryPage[]; testers?: string[]; statistics?: Record<string, LibraryQuestionStatistics>; content_schema?: string; ruleset_key?: string; ruleset_version?: number }
   | { confirmation_required: false; queued: true };
 
 export interface TesterSummary {

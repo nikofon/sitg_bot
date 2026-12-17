@@ -23,6 +23,7 @@ from sitg_bot.storage.models import (
     AnswerAttemptRecord,
     AppealRecord,
     AuthorRecord,
+    FlatPacketQuestionRecord,
     GameRecord,
     GameRulesetVersionRecord,
     PacketVersionRecord,
@@ -147,6 +148,14 @@ class PacketLibraryService:
                             session, version.id
                         ),
                     }
+                    if version.content_schema == FLAT_PACKET_SCHEMA:
+                        # Flat play units are whole packets; cards need the real
+                        # question count for meaningful metadata presentation.
+                        cards[version.id]["question_count"] = int(await session.scalar(
+                            select(func.count()).select_from(FlatPacketQuestionRecord).where(
+                                FlatPacketQuestionRecord.packet_version_id == version.id
+                            )
+                        ) or 0)
             for card in cards.values():
                 visible = select(TournamentRecord).join(TournamentPacketAssignmentRecord).where(
                     TournamentPacketAssignmentRecord.packet_id == UUID(card["packet_id"]),

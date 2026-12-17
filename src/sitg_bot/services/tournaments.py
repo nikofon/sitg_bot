@@ -372,6 +372,7 @@ class ManagementPacket:
     packet_version_id: UUID | None = None
     default_access: dict[str, bool] | None = None
     library_viewing_rule: str = "after-play"
+    content_schema: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2792,6 +2793,7 @@ class TournamentService:
                         "playable": assignment.playable_by_members,
                         "readable": assignment.content_visible_by_members,
                     },
+                    content_schema=version.content_schema if version else None,
                 )
             )
 

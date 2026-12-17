@@ -425,6 +425,7 @@ async def test_flat_library_access_confirmation_reservations_export_and_download
         card = (await library.list_packets(player.id))["items"][0]
         assert card["total_play_unit_count"] == 1 and card["fresh_play_unit_count"] == 0
         assert card["content_schema"] == FLAT_PACKET_SCHEMA
+        assert card["question_count"] == 3
         with pytest.raises(PermissionError):
             await library.access(fixture.players[1].id, stored.version_id, administrator=True,
                                  request_key="not-admin", confirm=True)

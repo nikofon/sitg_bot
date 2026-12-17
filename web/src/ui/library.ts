@@ -1,7 +1,19 @@
-import type { LibraryPacket, LibraryPage, LibraryQuestionStatistics } from "../api/types";
+import type {
+  LibraryPacket, LibraryPage, LibraryQuestionsPage, LibraryQuestionStatistics, LibraryThemePage,
+  PacketQuestion,
+} from "../api/types";
+import { FLAT_PACKET_SCHEMA } from "../api/types";
 import type { I18n } from "../i18n";
 import type { MessageKey } from "../i18n/en";
 import { element } from "./dom";
+
+export function isQuestionsPage(page: LibraryPage): page is LibraryQuestionsPage {
+  return page.kind === "questions";
+}
+
+export function isThemePage(page: LibraryPage): page is LibraryThemePage {
+  return page.kind === undefined;
+}
 
 export function renderLibrary(
   packets: LibraryPacket[], i18n: I18n, filters: Record<string, string>,
@@ -55,6 +67,9 @@ export function renderLibrary(
       }, i18n.t(`library.${command}`));
       const detail = (key: MessageKey, value: string): HTMLElement => element("div", { className: "lobby-packet-detail" },
         element("dt", {}, i18n.t(key)), element("dd", {}, value || "—"));
+      // Flat 7o3x packets play as one whole-packet unit; a unit count would be a
+      // fake theme count, so cards show the real question count and packet freshness.
+      const flat = packet.content_schema === FLAT_PACKET_SCHEMA;
       return element("article", { className: "resource-card lobby-packet-card", "data-packet-id": packet.version_id },
         element("h2", {}, packet.name),
         element("dl", { className: "lobby-packet-details" },
@@ -62,7 +77,13 @@ export function renderLibrary(
           detail("lobby.packet_publication_year", packet.published_at.slice(0, 4)),
           detail("lobby.packet_lead_author", packet.lead_author),
           detail("lobby.packet_authors", packet.authors.join(", ")),
-          detail("library.packet_fresh", `${packet.fresh_play_unit_count ?? 0} / ${packet.total_play_unit_count ?? 0}`)),
+          ...(flat
+            ? [
+              detail("library.questions_count", packet.question_count == null ? "" : String(packet.question_count)),
+              detail("library.packet_fresh_flat",
+                i18n.t((packet.fresh_play_unit_count ?? 0) > 0 ? "library.flat_fresh" : "library.flat_read")),
+            ]
+            : [detail("library.packet_fresh", `${packet.fresh_play_unit_count ?? 0} / ${packet.total_play_unit_count ?? 0}`)])),
         element("ul", {}, ...packet.tournaments.map((tournament) => element("li", {},
           element("a", {
             href: `/tournaments?role=${tournament.role}&info=${encodeURIComponent(tournament.id)}`,
@@ -129,10 +150,15 @@ export function renderLibraryReader(
   const content = element("section", { className: "library-page" });
   const navigation = element("nav", { className: "pagination", "aria-label": i18n.t("library.pages") });
   const hasTesters = testers.length > 0;
+  const pageLabel = (page: LibraryPage): string => isQuestionsPage(page)
+    ? i18n.t("library.questions_page")
+    : isThemePage(page)
+    ? `${i18n.t("library.theme")}: ${page.title}`
+    : page.kind;
   const select = element("select", { className: "library-theme-select", "aria-label": i18n.t("library.jump") },
     ...(hasTesters ? [element("option", { value: "-1" }, `${i18n.t("library.testers")}: 0`)] : []),
     ...pages.map((page, index) =>
-      element("option", { value: String(index) }, `${i18n.t("library.theme")}: ${page.title}`)));
+      element("option", { value: String(index) }, pageLabel(page))));
   const authorField = (label: MessageKey, value: string, authorId?: string | null): HTMLElement =>
     element("p", {}, `${i18n.t(label)}: `, authorId
       ? element("a", {
@@ -157,6 +183,34 @@ export function renderLibraryReader(
     content.append(element("ul", { className: "detail-list" },
       ...testers.map((tester) => element("li", {}, tester))));
   };
+  const questionBlock = (question: PacketQuestion, fallbackPosition: number): HTMLElement => {
+    // SI questions carry their point value; flat questions never do and are numbered
+    // by their real 1-based position instead of a synthetic value.
+    const number = question.value !== undefined ? question.value : (question.position ?? fallbackPosition);
+    const block = element("article", { className: "library-question" },
+      element("h3", {}, question.form
+        ? `${number}) [${i18n.t("library.form")}: ${question.form}]\n${question.text}`
+        : `${number}) ${question.text}`),
+      element("p", {}, `${i18n.t("library.answer")}: ${question.answer}`));
+    for (const [field, label] of [
+      ["accepted_answers", "library.additional_answers"], ["rejected_answers", "library.rejected_answers"],
+      ["commentary", "library.commentary"],
+      ["source", "library.source"],
+    ] as const) {
+      const value = question[field];
+      if (value?.length) block.append(element("p", {}, `${i18n.t(label)}: ${Array.isArray(value) ? value.join(", ") : value}`));
+    }
+    if (question.authors) question.authors.forEach((name, index) =>
+      block.append(authorField("library.author", name, question.author_ids?.[index])));
+    else if (question.author) block.append(authorField("library.author", question.author, question.author_id));
+    if (statistics !== undefined && question.id) {
+      const stats = statistics[question.id];
+      if (stats) block.append(questionStatistics(stats));
+      else block.append(element("p", { className: "library-question-statistics" },
+        `${i18n.t("library.statistics")}: ${i18n.t("library.stats_empty")}`));
+    }
+    return block;
+  };
   const render = (index: number): void => {
     if (index === -1) {
       renderTesters();
@@ -166,36 +220,28 @@ export function renderLibraryReader(
     const page = pages[index];
     if (!page) return;
     select.value = String(index);
+    if (!isQuestionsPage(page) && !isThemePage(page)) {
+      // Never guess the shape of an unknown page kind; say it is unsupported.
+      content.replaceChildren(
+        element("h2", { className: "library-theme-title", tabindex: "-1" }, pageLabel(page)),
+        element("p", {}, i18n.t("library.page_unsupported")));
+      renderNavigation(index);
+      return;
+    }
+    if (isQuestionsPage(page)) {
+      content.replaceChildren(element("h2", { className: "library-theme-title", tabindex: "-1" }, i18n.t("library.questions_page")));
+      page.questions.forEach((question, questionIndex) =>
+        content.append(questionBlock(question, questionIndex + 1)));
+      renderNavigation(index);
+      return;
+    }
     content.replaceChildren(element("h2", { className: "library-theme-title", tabindex: "-1" }, `${i18n.t("library.theme")}: ${page.title}`));
     if (page.authors) page.authors.forEach((name, index) =>
       content.append(authorField("library.author", name, page.author_ids?.[index])));
     else if (page.author) content.append(authorField("library.author", page.author, page.author_id));
     if (page.commentary) content.append(element("p", {}, `${i18n.t("library.commentary")}: ${page.commentary}`));
-    for (const question of page.questions) {
-      const block = element("article", { className: "library-question" },
-        element("h3", {}, question.form
-          ? `${question.value}) [${i18n.t("library.form")}: ${question.form}]\n${question.text}`
-          : `${question.value}) ${question.text}`),
-        element("p", {}, `${i18n.t("library.answer")}: ${question.answer}`));
-      for (const [field, label] of [
-        ["accepted_answers", "library.additional_answers"], ["rejected_answers", "library.rejected_answers"],
-        ["commentary", "library.commentary"],
-        ["source", "library.source"],
-      ] as const) {
-        const value = question[field];
-        if (value?.length) block.append(element("p", {}, `${i18n.t(label)}: ${Array.isArray(value) ? value.join(", ") : value}`));
-      }
-      if (question.authors) question.authors.forEach((name, index) =>
-        block.append(authorField("library.author", name, question.author_ids?.[index])));
-      else if (question.author) block.append(authorField("library.author", question.author, question.author_id));
-      if (statistics !== undefined && question.id) {
-        const stats = statistics[question.id];
-        if (stats) block.append(questionStatistics(stats));
-        else block.append(element("p", { className: "library-question-statistics" },
-          `${i18n.t("library.statistics")}: ${i18n.t("library.stats_empty")}`));
-      }
-      content.append(block);
-    }
+    page.questions.forEach((question, questionIndex) =>
+      content.append(questionBlock(question, questionIndex + 1)));
     renderNavigation(index);
   };
   const renderNavigation = (index: number): void => {

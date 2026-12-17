@@ -25,6 +25,7 @@ import type {
   ClassicTournament,
   ManagerSettingDescriptor,
   PacketDraftResource,
+  PacketQuestion,
   PlayerGameResource,
   PlayerProfileResource,
   RegisteredAuthor,
@@ -43,6 +44,7 @@ import type {
   TesterSearchPage,
   TesterSummary,
 } from "./api/types";
+import { FLAT_PACKET_SCHEMA } from "./api/types";
 import { I18n } from "./i18n";
 import type { MessageKey } from "./i18n/en";
 import type { MiniAppPlatform } from "./platform/telegram";
@@ -451,6 +453,10 @@ export class MiniAppShell {
         ? element("p", { className: "field-help" }, `${this.i18n.t("packet_management.packet_version_id")}: ${
           prepared.reupload_target.packet_version_id}`)
         : null,
+      // JSON-only rulesets must not advertise document intake for the correction file.
+      prepared.ruleset_key === "7o3x"
+        ? element("p", { className: "field-help", role: "note" }, this.i18n.t("packet_management.reupload_json_note"))
+        : null,
       element("div", { className: "settings-actions" },
         prepared.intake_url
           ? element("a", {
@@ -472,6 +478,8 @@ export class MiniAppShell {
     const fieldAuthors = { ...resource.field_author_ids };
     const managementPath = `/api/miniapp/manager/tournaments/${encodeURIComponent(route.params.launch_ref ?? "")}`;
     const packet = structuredClone(resource.packet);
+    // Flat 7o3x drafts advertise an ordered question collection; SI keeps theme pages.
+    const flat = resource.editor.page_collection === "questions";
     const authorBindings = new Map(Object.entries(resource.author_bindings ?? {}));
     const associatedAuthors = new Map((resource.associated_authors ?? []).map((author) => [author.author_id, author]));
     let leadAuthorId = resource.lead_author_id;
@@ -581,7 +589,8 @@ export class MiniAppShell {
         }
         const buttons = element("span", { className: "packet-change-actions" });
         const substitution = (path.startsWith("themes.") && field === "name")
-          || (path.includes(".questions.") && ["text", "answer", "accepted_answers", "rejected_answers"].includes(field));
+          || ((path.startsWith("questions.") || path.includes(".questions."))
+            && ["text", "answer", "accepted_answers", "rejected_answers"].includes(field));
         for (const kind of substitution ? ["correction", "substitution"] as const : ["correction"] as const) {
           const button = element("button", {
             type: "button", className: `packet-change-button is-${kind}`,
@@ -632,12 +641,14 @@ export class MiniAppShell {
     const metadata = element("fieldset", {}, element("legend", {}, this.i18n.t("packet_editor.metadata")));
     for (const field of resource.editor.packet_fields) {
       const value = packet[field as keyof typeof packet];
-      if (field !== "themes") metadata.append(control(field, value as string | number | null));
+      // The dedicated testers section owns tester editing even when the ruleset lists it.
+      if (field !== "themes" && field !== "testers") metadata.append(control(field, value as string | number | null));
     }
     const normalizeAuthor = (name: string): string => name.trim().replace(/\s+/g, " ");
     const packetAuthors = (): string[] => [...new Set([
       packet.lead_author,
-      ...packet.themes.flatMap((theme) => [
+      ...(packet.questions ?? []).flatMap((question) => question.authors ?? [question.author]),
+      ...(packet.themes ?? []).flatMap((theme) => [
         ...(theme.authors ?? [theme.author]),
         ...theme.questions.flatMap((question) => question.authors ?? [question.author]),
       ]),
@@ -799,10 +810,10 @@ export class MiniAppShell {
       ? element("button", { type: "button", className: "primary-button", onclick: (() => void decide("publish")) as EventListener }, this.i18n.t("packet_editor.publish")) as HTMLButtonElement
       : null;
     const capturePage = (): void => {
-      const theme = packet.themes[themeIndex];
-      if (!theme) return;
+      const theme = flat ? undefined : (packet.themes ?? [])[themeIndex];
+      if (!flat && !theme) return;
       for (const input of page.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[data-theme-field]")) {
-        if (modifying && input.disabled) continue;
+        if (!theme || (modifying && input.disabled)) continue;
         if (input.dataset.themeField === "authors") {
           theme.authors = authorNames(input.value);
           theme.author = theme.authors.join(", ");
@@ -810,7 +821,9 @@ export class MiniAppShell {
       }
       for (const input of page.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[data-question-field]")) {
         if (modifying && input.disabled) continue;
-        const question = theme.questions[Number(input.dataset.questionIndex)];
+        const question = flat
+          ? (packet.questions ?? [])[Number(input.dataset.questionIndex)]
+          : theme?.questions[Number(input.dataset.questionIndex)];
         if (!question) continue;
         const field = input.dataset.questionField as keyof typeof question;
         if (field === "authors") {
@@ -827,18 +840,59 @@ export class MiniAppShell {
       if (!modifying) refreshAuthors();
     };
     page.addEventListener("change", capturePage);
+    const questionFieldset = (question: PacketQuestion, questionIndex: number, legend: string, pathPrefix: string): HTMLElement => {
+      const fields = element("fieldset", {}, element("legend", {}, legend));
+      for (const field of resource.editor.question_fields) {
+        const current = field === "authors" ? (question.authors ?? (question.author ? [question.author] : [])).join("\n")
+          : field === "accepted_answers" ? (question.accepted_answers ?? []).join("\n")
+          : field === "rejected_answers" ? (question.rejected_answers ?? []).join("\n")
+          : question[field as keyof typeof question];
+        const item = control(field, current as string | number, ["text", "answer", "accepted_answers", "rejected_answers", "commentary", "source", "authors"].includes(field), `${pathPrefix}.${field}`);
+        const input = item.querySelector<HTMLInputElement | HTMLTextAreaElement>("[data-field]");
+        if (input) {
+          input.dataset.questionField = field;
+          input.dataset.questionIndex = String(questionIndex);
+          delete input.dataset.field;
+        }
+        fields.append(item);
+      }
+      return fields;
+    };
     const renderPage = (): void => {
-      const theme = packet.themes[themeIndex];
+      if (flat) {
+        // Flat packets have no theme containers: one ordered list of real questions,
+        // numbered by actual position, without fabricated values.
+        const list = packet.questions ?? [];
+        if (!list.length) {
+          replaceChildren(page, this.statusCard("empty", this.i18n.t("packet_editor.no_questions")));
+          return;
+        }
+        const questions = element("div", { className: "packet-questions" });
+        list.forEach((question, questionIndex) => questions.append(questionFieldset(
+          question, questionIndex,
+          `${this.i18n.t("packet_editor.question")} ${questionIndex + 1} / ${list.length}`,
+          `questions.${questionIndex}`,
+        )));
+        replaceChildren(
+          page,
+          element("nav", { className: "packet-page-nav" },
+            element("strong", {}, `${this.i18n.t("packet_editor.questions_title")} (${list.length})`)),
+          questions,
+        );
+        return;
+      }
+      const themes = packet.themes ?? [];
+      const theme = themes[themeIndex];
       if (!theme) {
         replaceChildren(page, this.statusCard("empty", this.i18n.t("packet_editor.no_themes")));
         return;
       }
       const previous = element("button", { type: "button", className: "secondary-button", disabled: themeIndex === 0 }, this.i18n.t("common.previous"));
-      const next = element("button", { type: "button", className: "secondary-button", disabled: themeIndex >= packet.themes.length - 1 }, this.i18n.t("common.next"));
+      const next = element("button", { type: "button", className: "secondary-button", disabled: themeIndex >= themes.length - 1 }, this.i18n.t("common.next"));
       previous.addEventListener("click", () => { capturePage(); themeIndex -= 1; renderPage(); });
       next.addEventListener("click", () => { capturePage(); themeIndex += 1; renderPage(); });
-      const themeFields = element("fieldset", {}, element("legend", {}, `${this.i18n.t("packet_editor.theme")} ${themeIndex + 1} / ${packet.themes.length}`));
-      for (const field of resource.editor.theme_fields) {
+      const themeFields = element("fieldset", {}, element("legend", {}, `${this.i18n.t("packet_editor.theme")} ${themeIndex + 1} / ${themes.length}`));
+      for (const field of resource.editor.theme_fields ?? []) {
         const current = field === "authors" ? (theme.authors ?? (theme.author ? [theme.author] : [])).join("\n")
           : theme[field as "name" | "author" | "commentary"] ?? "";
         const item = control(field, current, field === "commentary" || field === "authors", `themes.${themeIndex}.${field}`);
@@ -847,24 +901,11 @@ export class MiniAppShell {
         themeFields.append(item);
       }
       const questions = element("div", { className: "packet-questions" });
-      theme.questions.forEach((question, questionIndex) => {
-        const fields = element("fieldset", {}, element("legend", {}, `${this.i18n.t("packet_editor.question")} ${questionIndex + 1}`));
-        for (const field of resource.editor.question_fields) {
-          const current = field === "authors" ? (question.authors ?? (question.author ? [question.author] : [])).join("\n")
-            : field === "accepted_answers" ? question.accepted_answers.join("\n")
-            : field === "rejected_answers" ? (question.rejected_answers ?? []).join("\n")
-            : question[field as keyof typeof question];
-          const item = control(field, current as string | number, ["text", "answer", "accepted_answers", "rejected_answers", "commentary", "source", "authors"].includes(field), `themes.${themeIndex}.questions.${questionIndex}.${field}`);
-          const input = item.querySelector<HTMLInputElement | HTMLTextAreaElement>("[data-field]");
-          if (input) {
-            input.dataset.questionField = field;
-            input.dataset.questionIndex = String(questionIndex);
-            delete input.dataset.field;
-          }
-          fields.append(item);
-        }
-        questions.append(fields);
-      });
+      theme.questions.forEach((question, questionIndex) => questions.append(questionFieldset(
+        question, questionIndex,
+        `${this.i18n.t("packet_editor.question")} ${questionIndex + 1}`,
+        `themes.${themeIndex}.questions.${questionIndex}`,
+      )));
       replaceChildren(
         page,
         element("nav", { className: "packet-page-nav" }, previous, element("strong", {}, theme.name || `${this.i18n.t("packet_editor.theme")} ${themeIndex + 1}`), next),
@@ -1995,7 +2036,10 @@ export class MiniAppShell {
           button.addEventListener("click", async () => {
             if (command === "delete" && !window.confirm(this.i18n.t("packet_management.delete_confirm"))) return;
             if (command === "release" && !window.confirm(this.i18n.t("packet_management.release_confirm"))) return;
-            if (command === "reupload" && !window.confirm(this.i18n.t("packet_management.reupload_confirm"))) return;
+            if (command === "reupload" && !window.confirm(this.i18n.t(
+              packet.content_schema === FLAT_PACKET_SCHEMA
+                ? "packet_management.reupload_confirm_flat"
+                : "packet_management.reupload_confirm"))) return;
             const path = `/api/miniapp/manager/tournaments/${encodeURIComponent(route.params.launch_ref ?? "")}/packets/${encodeURIComponent(packet.assignment_id)}`;
             button.disabled = true;
             try {
@@ -3421,7 +3465,7 @@ export class MiniAppShell {
     const dialog = element("dialog", { className: "tournament-dialog", "aria-labelledby": "existing-packet-title" },
       element("h2", { id: "existing-packet-title" }, this.i18n.t("packet_management.add_existing")), form);
     type Preview = { packet_id: string; packet_version_id: string; name: string; year: number | null;
-      lead_author: string; authors: string[]; theme_count: number; question_count: number };
+      lead_author: string; authors: string[]; theme_count: number | null; question_count: number };
     let preview: Preview | null = null;
     const close = (): void => { if (typeof dialog.close === "function") dialog.close(); dialog.remove(); };
     cancel.addEventListener("click", close);
@@ -3450,9 +3494,12 @@ export class MiniAppShell {
               ["lobby.packet_year", preview.year?.toString() ?? "—"],
               ["lobby.packet_lead_author", preview.lead_author || "—"],
               ["lobby.packet_authors", preview.authors.join(", ") || "—"],
-              ["packet_management.themes", String(preview.theme_count)],
+              // Flat packets report no theme count; never render a synthetic zero.
+              ...(preview.theme_count == null
+                ? []
+                : [["packet_management.themes", String(preview.theme_count)]] as Array<[MessageKey, string]>),
               ["packet_management.questions", String(preview.question_count)],
-            ] as const).flatMap(([key, value]) => [element("dt", {}, this.i18n.t(key)), element("dd", {}, value)])));
+            ] as Array<[MessageKey, string]>).flatMap(([key, value]) => [element("dt", {}, this.i18n.t(key)), element("dd", {}, value)])));
           submit.textContent = this.i18n.t("packet_management.confirm_add");
         }
       } catch (error) {
