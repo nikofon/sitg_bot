@@ -3,6 +3,25 @@ import type { I18n } from "../i18n";
 import type { MessageKey } from "../i18n/en";
 import { element } from "./dom";
 
+function rulesetQuery(rulesetKey: string | null | undefined): string {
+  return rulesetKey ? `?ruleset=${encodeURIComponent(rulesetKey)}` : "";
+}
+
+/** Shared-identity ruleset selector; per-ruleset metrics never merge client-side. */
+function rulesetSelect(
+  rulesets: AuthorsResource["rulesets"], selected: string | null | undefined,
+  i18n: I18n, onSelect: (key: string) => void,
+): HTMLElement {
+  const select = element("select", {
+    id: "authors-ruleset", "aria-label": i18n.t("profile.ruleset"), disabled: !rulesets.length,
+    onchange: ((event: Event) => {
+      onSelect((event.currentTarget as HTMLSelectElement).value);
+    }) as EventListener,
+  }, ...rulesets.map((ruleset) => element("option", { value: ruleset.key }, ruleset.name)));
+  select.value = selected ?? "";
+  return element("label", { for: "authors-ruleset" }, i18n.t("profile.ruleset"), select);
+}
+
 function authorCounts(author: PublicAuthor, i18n: I18n): HTMLElement {
   return element("dl", { className: "admin-metadata" },
     ...(["tournament_count", "question_count"] as const).map((key) => element("div", {},
@@ -22,6 +41,9 @@ export function renderAuthors(
       ["asc", "desc"].map((direction) => element("option", { value: `${key}:${direction}` },
         `${i18n.t(`authors.${key}`)} ${direction === "asc" ? "↑" : "↓"}`))));
   sort.value = filters.order ?? "display_name:asc";
+  const persist = (): void => {
+    save({ search: search.value, order: sort.value, ruleset: resource.ruleset_key ?? "" });
+  };
   const render = (): void => {
     const query = search.value.trim().toLocaleLowerCase(i18n.locale);
     const [key, direction] = sort.value.split(":");
@@ -33,7 +55,7 @@ export function renderAuthors(
       return comparison * (direction === "desc" ? -1 : 1) || a.id.localeCompare(b.id);
     });
     list.replaceChildren(...items.map((author) => {
-      const path = `/authors/${encodeURIComponent(author.id)}`;
+      const path = `/authors/${encodeURIComponent(author.id)}${rulesetQuery(resource.ruleset_key)}`;
       return element("article", { className: "resource-card", "data-author-id": author.id },
         element("h2", {}, element("a", {
           href: path,
@@ -43,7 +65,7 @@ export function renderAuthors(
     if (!items.length) list.append(element("p", {}, i18n.t("authors.empty")));
   };
   const update = (): void => {
-    save({ search: search.value, order: sort.value });
+    persist();
     render();
   };
   search.addEventListener("input", update);
@@ -52,11 +74,16 @@ export function renderAuthors(
   return element("section", { className: "route-content" },
     element("div", { className: "lobby-packet-filters", role: "search" },
       element("label", {}, i18n.t("admin_management.search"), search),
-      element("label", {}, i18n.t("admin_management.sort"), sort)), list);
+      element("label", {}, i18n.t("admin_management.sort"), sort),
+      rulesetSelect(resource.rulesets, resource.ruleset_key, i18n, (key) => {
+        save({ search: search.value, order: sort.value, ruleset: key });
+        navigate(`/authors?ruleset=${encodeURIComponent(key)}`);
+      })), list);
 }
 
 export function renderAuthorProfile(
   resource: AuthorProfileResource, i18n: I18n, navigate: (path: string) => void,
+  save: (filters: Record<string, string>) => void = () => undefined,
 ): HTMLElement {
   const label = (key: string): string => i18n.t(`authors.${key}` as MessageKey);
   const percent = (value: number | null): string => value === null ? "—" : `${value}%`;
@@ -78,14 +105,20 @@ export function renderAuthorProfile(
         key === "buzz_rate" || key === "accuracy" || key === "solved_rate"
           ? percent(row[key]) : String(row[key])))))));
   const back = element("button", { type: "button", className: "secondary-button" }, label("title"));
-  back.addEventListener("click", () => navigate("/authors"));
+  back.addEventListener("click", () => navigate(`/authors${rulesetQuery(resource.ruleset_key)}`));
   return element("section", { className: "route-content" }, back,
     element("article", { className: "resource-card" },
       element("h2", {}, resource.author.display_name), authorCounts(resource.author, i18n)),
     element("article", { className: "resource-card" },
       element("h2", {}, label("statistics")),
+      rulesetSelect(resource.rulesets, resource.ruleset_key, i18n, (key) => {
+        save({ ruleset: key });
+        navigate(`/authors/${encodeURIComponent(resource.author.id)}?ruleset=${encodeURIComponent(key)}`);
+      }),
       stats.presentations ? summary : element("p", {}, label("no_statistics")),
-      stats.presentations ? element("div", {
+      // Flat rulesets have no question values: an empty by_value list must never
+      // render as an empty SI value table.
+      stats.presentations && resource.by_value.length ? element("div", {
         className: "author-statistics-table", tabindex: "0", role: "region", "aria-label": label("by_value"),
       }, table) : null));
 }

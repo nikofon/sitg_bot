@@ -305,3 +305,178 @@ describe("additional profile statistics", () => {
     }
   });
 });
+
+const spectatorPlayerId = "77777777-7777-7777-7777-777777777777";
+const spectatorParticipantId = "88888888-8888-8888-8888-888888888888";
+
+const flatParticipants: PlayerProfileResource["games"][number]["participants"] = [
+  {
+    participant_id: participantOne, player_id: playerOneId, nickname: "Player <b>One</b>",
+    score: 0, place: 1, correct_count: 7, incorrect_count: 1, outcome: "won", winning_order: 2,
+  },
+  {
+    participant_id: participantTwoId, player_id: playerTwoId, nickname: "Player Two",
+    score: 0, place: 2, correct_count: 6, incorrect_count: 3, outcome: "lost", winning_order: null,
+  },
+  {
+    participant_id: spectatorParticipantId, player_id: spectatorPlayerId, nickname: "Spectator",
+    score: 0, place: null, correct_count: 0, incorrect_count: 0, outcome: null, winning_order: null,
+  },
+];
+
+const flatProfile: PlayerProfileResource = {
+  ...profile,
+  rulesets: [{ key: "si", name: "Своя игра" }, { key: "7o3x", name: "7 из 30" }],
+  ruleset_key: "7o3x",
+  si_question_stats: null,
+  si_statistics: null,
+  flat_statistics: { games: 3, won: 2, lost: 1, correct: 17, incorrect: 5, accuracy: 77.3 },
+  games: [{ ...profile.games[0]!, participants: flatParticipants }],
+};
+
+const flatGame: PlayerGameResource = {
+  ...game,
+  participants: flatParticipants,
+  themes: [],
+  ruleset: { key: "7o3x", version: 1 },
+  questions: [
+    { index: 1, position: 3, answers: { [participantOne]: "correct", [participantTwoId]: "incorrect" } },
+    { index: 2, position: 1, answers: { [participantOne]: "neutralized" } },
+    { index: 3, position: 2, answers: {} },
+  ],
+};
+
+describe("flat 7o3x profile statistics", () => {
+  const render = (resource: PlayerProfileResource) => renderPlayerProfile(
+    resource, new I18n("en"), () => "—",
+    { selectRuleset: vi.fn(), openPlayer: vi.fn(), openGame: vi.fn() },
+  );
+
+  it("renders the counter-pair statistics section only for flat rulesets", () => {
+    const root = render(flatProfile);
+    const flat = root.querySelector(".profile-flat-statistics")!;
+    expect(flat.querySelector("h3")!.textContent).toBe("Answer statistics");
+    const cells = [...flat.querySelectorAll(".profile-stat")].map(
+      (stat) => `${stat.querySelector("dt")!.textContent}=${stat.querySelector("dd")!.textContent}`);
+    expect(cells).toEqual([
+      "Games=3", "Wins=2", "Losses=1", "Correct=17", "Incorrect=5", "Accuracy=77.3%",
+    ]);
+    // SI sections never render from flat facts and vice versa.
+    expect(root.querySelector(".profile-si-statistics")).toBeNull();
+    expect(root.querySelector(".profile-question-stats")).toBeNull();
+    expect(render(profile).querySelector(".profile-flat-statistics")).toBeNull();
+    expect(render({ ...flatProfile, flat_statistics: null })
+      .querySelector(".profile-flat-statistics")).toBeNull();
+  });
+
+  it("shows an honest dash for accuracy without any answers", () => {
+    const root = render({ ...flatProfile, flat_statistics: {
+      games: 1, won: 0, lost: 0, correct: 0, incorrect: 0, accuracy: null,
+    } });
+    const cells = [...root.querySelectorAll(".profile-flat-statistics .profile-stat")].map(
+      (stat) => stat.querySelector("dd")!.textContent);
+    expect(cells[cells.length - 1]).toBe("—");
+  });
+
+  it("shows real counter pairs and outcomes instead of the legacy scalar score", () => {
+    const root = render(flatProfile);
+    const rows = [...root.querySelectorAll(".profile-game-card .game-participant")];
+    expect(rows).toHaveLength(3);
+    expect(rows[0]!.querySelector(".flat-score-pair")!.textContent).toBe("7 / 1");
+    expect(rows[0]!.querySelector(".answer-correct-text")!.textContent).toBe("7");
+    expect(rows[0]!.querySelector(".answer-incorrect-text")!.textContent).toBe("1");
+    const won = rows[0]!.querySelector(".game-participant-outcome")!;
+    expect(won.textContent).toBe("Won · 2");
+    expect(won.className).toContain("outcome-won");
+    expect(won.getAttribute("title")).toBe("Winning order: 2");
+    expect(rows[1]!.querySelector(".game-participant-outcome")!.textContent).toBe("Lost");
+    expect(rows[1]!.querySelector(".game-participant-outcome")!.className).toContain("outcome-lost");
+    // Terminal spectators get an honest context, not a fabricated opportunity.
+    expect(rows[2]!.querySelector(".game-participant-outcome")!.textContent).toBe("Spectating");
+    expect(rows[2]!.querySelector(".game-participant-outcome")!.getAttribute("title")).toBeNull();
+    expect(root.querySelector(".profile-game-card b")).toBeNull();
+    // SI rows keep the scalar score and never gain flat badges.
+    const si = render(profile);
+    expect(si.querySelector(".flat-score-pair")).toBeNull();
+    expect(si.querySelector(".game-participant-outcome")).toBeNull();
+    expect(si.querySelector(".game-participant-score")!.textContent).toBe("10");
+  });
+});
+
+describe("flat 7o3x game examination", () => {
+  it("renders the ordered question grid with neutralized marks and a legend", () => {
+    const openPlayer = vi.fn();
+    const root = renderPlayerGame(flatGame, new I18n("en"), () => "—", { back: vi.fn(), openPlayer });
+    expect(root.dataset.ruleset).toBe("7o3x");
+    // Real packet positions in play order, no invented theme/value headers.
+    const headers = [...root.querySelectorAll(".player-game-flat thead th")].map((cell) => cell.textContent);
+    expect(headers).toEqual(["Participants", "3", "1", "2"]);
+    const marks = [...root.querySelectorAll(".player-game-flat tbody tr")].map((row) =>
+      [...row.querySelectorAll(".answer-mark")].map((cell) => cell.className));
+    expect(marks[0]).toEqual([
+      "answer-mark answer-correct", "answer-mark answer-neutralized", "answer-mark answer-none",
+    ]);
+    expect(marks[1]).toEqual([
+      "answer-mark answer-incorrect", "answer-mark answer-none", "answer-mark answer-none",
+    ]);
+    expect(marks[2]).toEqual([
+      "answer-mark answer-none", "answer-mark answer-none", "answer-mark answer-none",
+    ]);
+    const neutralized = root.querySelector(".answer-neutralized")!;
+    expect(neutralized.getAttribute("title")).toBe("Neutralized");
+    expect(neutralized.className).not.toContain("answer-incorrect");
+    // No question text/answers leak into the grid.
+    expect(root.querySelector(".player-game-flat")!.textContent).not.toContain("answer text");
+    const legend = [...root.querySelectorAll(".answer-legend li")].map((item) => item.textContent);
+    expect(legend).toEqual(["Correct", "Incorrect", "Neutralized", "No answer"]);
+    // Flat games use safe scrolling instead of SI theme pagination.
+    expect(root.querySelector(".player-game-flat .table-scroll")).not.toBeNull();
+    expect(root.querySelector(".pagination")).toBeNull();
+    expect(root.querySelector(".player-game-themes h3")!.textContent)
+      .toBe("Answers by question order");
+    root.querySelector<HTMLAnchorElement>(".player-game-flat tbody a")!.click();
+    expect(openPlayer).toHaveBeenCalledWith(playerOneId);
+  });
+
+  it("keeps SI theme pagination when questions are absent", () => {
+    const root = renderPlayerGame({ ...game, ruleset: null, questions: null }, new I18n("en"), () => "—", {
+      back: vi.fn(), openPlayer: vi.fn(),
+    });
+    expect(root.querySelector(".player-game-flat")).toBeNull();
+    expect(root.querySelector(".player-game-themes h3")!.textContent).toContain("Theme 1 / 2");
+    expect(root.querySelectorAll(".pagination button")).toHaveLength(2);
+  });
+
+  it("shows an honest empty state for a flat game without a grid", () => {
+    const root = renderPlayerGame({ ...flatGame, questions: [] }, new I18n("en"), () => "—", {
+      back: vi.fn(), openPlayer: vi.fn(),
+    });
+    expect(root.querySelector(".player-game-flat")!.textContent)
+      .toContain("No question grid for this game.");
+    expect(root.querySelector(".player-game-flat table")).toBeNull();
+  });
+});
+
+describe("flat 7o3x edge states", () => {
+  it("keeps long names intact next to counter pairs and outcomes", () => {
+    const longName = "Очень Длинное Имя И Фамилия ".repeat(4).trim();
+    const resource = structuredClone(flatProfile);
+    resource.games[0]!.participants[1]!.nickname = longName;
+    const root = renderPlayerProfile(resource, new I18n("en"), () => "—", {
+      selectRuleset: vi.fn(), openPlayer: vi.fn(), openGame: vi.fn(),
+    });
+    const row = root.querySelectorAll(".profile-game-card .game-participant")[1]!;
+    expect(row.querySelector("a")!.textContent).toBe(longName);
+    expect(row.querySelector(".flat-score-pair")!.textContent).toBe("6 / 3");
+    expect(row.querySelector(".game-participant-outcome")!.textContent).toBe("Lost");
+  });
+
+  it("renders an empty recent-games list without flat statistics noise", () => {
+    const root = renderPlayerProfile(
+      { ...flatProfile, flat_statistics: null, games: [] }, new I18n("en"), () => "—",
+      { selectRuleset: vi.fn(), openPlayer: vi.fn(), openGame: vi.fn() },
+    );
+    expect(root.querySelector(".profile-flat-statistics")).toBeNull();
+    expect(root.textContent).toContain("No completed games in this ruleset yet.");
+  });
+});

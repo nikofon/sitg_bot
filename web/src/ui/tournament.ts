@@ -7,6 +7,7 @@ import type {
 import type { I18n } from "../i18n";
 import type { MessageKey } from "../i18n/en";
 import { element, replaceChildren } from "./dom";
+import { flatOutcomeBadge, flatScorePair, hasFlatFacts, type FlatParticipantFacts } from "./flat-results";
 
 export interface TournamentProfileHandlers {
   openPlayer: (playerId: string) => void;
@@ -151,8 +152,10 @@ function registrationsPanel(
 }
 
 function participantRow(
-  participant: { player_id: string; nickname: string; score?: number | string; place?: number | string | null },
+  participant: { player_id: string; nickname: string; score?: number | string; place?: number | string | null }
+    & FlatParticipantFacts,
   openPlayer: (playerId: string) => void,
+  i18n: I18n,
 ): HTMLElement {
   return element(
     "li",
@@ -165,11 +168,15 @@ function participantRow(
         : "",
     ),
     playerAnchor(participant, openPlayer),
-    element(
-      "span",
-      { className: "game-participant-score" },
-      participant.score !== undefined ? String(participant.score) : "",
-    ),
+    // Flat 7o3x rows show the counter pair and outcome; SI rows keep the scalar score.
+    hasFlatFacts(participant)
+      ? flatScorePair(participant, i18n)
+      : element(
+          "span",
+          { className: "game-participant-score" },
+          participant.score !== undefined ? String(participant.score) : "",
+        ),
+    flatOutcomeBadge(participant, i18n),
   );
 }
 
@@ -196,7 +203,7 @@ function gameCard(
         "ul",
         { className: "game-participants" },
         ...match.participants.map((participant) =>
-          participantRow(participant, handlers.openPlayer),
+          participantRow(participant, handlers.openPlayer, i18n),
         ),
       )
     : match.manual_results.length
@@ -204,14 +211,14 @@ function gameCard(
           "ul",
           { className: "game-participants" },
           ...match.manual_results.map((result) =>
-            participantRow(result, handlers.openPlayer),
+            participantRow(result, handlers.openPlayer, i18n),
           ),
         )
       : match.players.length
         ? element(
             "ul",
             { className: "game-participants" },
-            ...match.players.map((player) => participantRow(player, handlers.openPlayer)),
+            ...match.players.map((player) => participantRow(player, handlers.openPlayer, i18n)),
           )
         : element("p", { className: "field-help" }, i18n.t("tournament_profile.match_pending"));
   const examined = match.participants.find(

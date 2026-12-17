@@ -2753,4 +2753,70 @@ describe("MiniAppShell", () => {
     expect(root.textContent).not.toContain("Join as observer");
     expect(root.textContent).toContain("Watch as observer");
   });
+  function authorsShell(startPath: string) {
+    const authorId = "11111111-1111-1111-1111-111111111111";
+    const rulesets = [{ key: "si", name: "SI" }, { key: "7o3x", name: "7 из 30" }];
+    const statistics = { presentations: 5, solved: 3, exposures: 8, buzzes: 4, attempts: 4,
+      correct: 3, timeouts: 1, buzz_rate: 50, accuracy: 75, solved_rate: 60 };
+    const resolved: string[] = [];
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+      if (String(url).endsWith("/session")) return response({ csrf_token: "csrf-test-token", expires_at: "2099-01-01T00:00:00Z", locale: "en" });
+      if (String(url).includes("/routes/resolve")) {
+        const path = new URL(String(url), window.location.origin).searchParams.get("path")!;
+        resolved.push(path);
+        const selected = new URLSearchParams(path.split("?")[1] ?? "").get("ruleset") ?? "si";
+        const resource = path.startsWith(`/authors/${authorId}`)
+          ? { kind: "author_profile", state: "ready",
+            author: { id: authorId, display_name: "Ada", tournament_count: 1, question_count: 5 },
+            ruleset_key: selected, rulesets, statistics, by_value: [] }
+          : { kind: "authors", state: "ready", ruleset_key: selected, rulesets,
+            items: [{ id: authorId, display_name: "Ada", tournament_count: 1, question_count: 5 }] };
+        return response({ locale: "en", authorization: { allowed: true }, resource });
+      }
+      return response({});
+    });
+    window.history.replaceState({}, "", startPath);
+    const root = document.createElement("div");
+    document.body.append(root);
+    const router = new Router();
+    shell = new MiniAppShell(root, new ApiClient("signed-init-data", fetcher), router, new FakePlatform(), false);
+    shell.start();
+    return { root, fetcher, router, resolved, authorId };
+  }
+
+  it("forwards the author ruleset selection through navigation and back", async () => {
+    const { root, resolved, authorId, router } = authorsShell("/authors");
+    await vi.waitFor(() => expect(root.textContent).toContain("Ada"));
+    expect(resolved).toEqual(["/authors"]);
+    const selector = root.querySelector<HTMLSelectElement>("#authors-ruleset")!;
+    expect(selector.value).toBe("si");
+    selector.value = "7o3x";
+    selector.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(resolved).toContain("/authors?ruleset=7o3x"));
+    expect(root.querySelector<HTMLSelectElement>("#authors-ruleset")!.value).toBe("7o3x");
+    expect(sessionStorage.getItem("sitg:miniapp:filters:authors")).toContain('"ruleset":"7o3x"');
+    // Catalogue links carry the selected ruleset into the profile request.
+    root.querySelector<HTMLAnchorElement>(`[data-author-id="${authorId}"] a`)!.click();
+    await vi.waitFor(() => expect(resolved).toContain(`/authors/${authorId}?ruleset=7o3x`));
+    expect(root.querySelectorAll(".author-statistics-table")).toHaveLength(0);
+    // Profile selector switch and back navigation preserve the selection.
+    const profileSelector = root.querySelector<HTMLSelectElement>("#authors-ruleset")!;
+    profileSelector.value = "si";
+    profileSelector.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(resolved).toContain(`/authors/${authorId}?ruleset=si`));
+    expect(sessionStorage.getItem("sitg:miniapp:filters:author_profile")).toContain('"ruleset":"si"');
+    root.querySelector<HTMLButtonElement>(".secondary-button")!.click();
+    await vi.waitFor(() => expect(resolved.at(-1)).toBe("/authors?ruleset=si"));
+    // Plain re-entry restores the catalogue's persisted selection, never a merged mix.
+    router.navigate("/authors");
+    await vi.waitFor(() => expect(resolved.at(-1)).toBe("/authors?ruleset=7o3x"));
+  });
+
+  it("restores a persisted author ruleset when re-entering without a query", async () => {
+    sessionStorage.setItem("sitg:miniapp:filters:authors", JSON.stringify({ ruleset: "7o3x" }));
+    const { root, resolved } = authorsShell("/authors");
+    await vi.waitFor(() => expect(root.textContent).toContain("Ada"));
+    expect(resolved).toEqual(["/authors?ruleset=7o3x"]);
+    expect(root.querySelector<HTMLSelectElement>("#authors-ruleset")!.value).toBe("7o3x");
+  });
 });

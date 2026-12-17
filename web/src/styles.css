@@ -1407,7 +1407,7 @@ a.secondary-button {
 
 .game-participant {
   display: grid;
-  grid-template-columns: 2.2rem minmax(0, 1fr) auto;
+  grid-template-columns: 2.2rem minmax(0, 1fr) auto auto;
   align-items: baseline;
   gap: 0.6rem;
 }
@@ -1481,6 +1481,64 @@ a.secondary-button {
 
 .answer-none {
   background: color-mix(in srgb, var(--tg-theme-hint-color) 22%, transparent);
+}
+
+/* Neutralized attempts stay visibly neutral: outlined, never a red incorrect mark. */
+.answer-neutralized {
+  box-sizing: border-box;
+  background: transparent;
+  border: 2px dashed color-mix(in srgb, var(--tg-theme-hint-color) 65%, transparent);
+}
+
+.flat-score-pair {
+  white-space: nowrap;
+}
+
+.game-participant-outcome {
+  justify-self: end;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  white-space: nowrap;
+  color: var(--tg-theme-hint-color);
+  background: color-mix(in srgb, var(--tg-theme-hint-color) 14%, transparent);
+}
+
+.game-participant-outcome.outcome-won {
+  color: #1a7f37;
+  background: color-mix(in srgb, #1a7f37 14%, transparent);
+}
+
+.game-participant-outcome.outcome-lost {
+  color: var(--tg-theme-destructive-text-color);
+  background: color-mix(in srgb, var(--tg-theme-destructive-text-color) 14%, transparent);
+}
+
+.answer-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--tg-theme-hint-color);
+  font-size: 0.8rem;
+}
+
+.answer-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.answer-legend .answer-mark {
+  width: 0.85rem;
+  height: 0.85rem;
+}
+
+.player-game-flat .table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .player-game-themes {

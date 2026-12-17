@@ -246,4 +246,38 @@ describe("admin management", () => {
       .map(option => option.value);
     expect(sortOptions).toContain("completed_at:desc");
   });
+
+  it("shows flat counter facts on 7o3x game participants with localized labels", () => {
+    const view = renderAdminManagement({ kind: "admin_management", state: "ready", section: "past_games", items: [
+      { id: "g1", name: "Alpha", status: "completed", phase: "finished",
+        tournament: { id: "t1", name: "Alpha" }, host: { id: "p1", public_nickname: "Alice" },
+        participant_count: 2, type: "ladder", ruleset: "7o3x",
+        created_at: "2026-09-01T10:00:00+00:00", completed_at: "2026-09-02T10:00:00+00:00",
+        last_activity_at: "2026-09-02T10:00:00+00:00", participants: [
+          { id: "p1", public_nickname: "Alice", seat: 1, score: 0, ready: true, joined: true, active: true,
+            is_chair: true, correct_count: 7, incorrect_count: 1, outcome: "won", winning_order: 1 },
+          { id: "p2", public_nickname: "Bob", seat: 2, score: 0, ready: true, joined: true, active: true,
+            is_chair: false, correct_count: 6, incorrect_count: 3, outcome: "lost", winning_order: null },
+        ] },
+    ] }, new I18n("en"), {}, vi.fn(), vi.fn(), vi.fn());
+    const card = view.querySelector('[data-resource-id="g1"]')!;
+    expect(card.textContent).toContain("Correct answers");
+    expect(card.textContent).toContain("Incorrect answers");
+    expect(card.textContent).toContain("Winning order");
+    expect(card.textContent).toContain("Outcome");
+    expect(card.textContent).toContain("won");
+    expect(card.textContent).toContain("lost");
+    // Null winning_order renders as an honest dash, not a fabricated order.
+    expect(card.textContent).not.toContain("winning_order");
+    const ruView = renderAdminManagement({ kind: "admin_management", state: "ready", section: "past_games", items: [
+      { id: "g1", name: "Alpha", status: "completed", phase: "finished", ruleset: "7o3x",
+        tournament: { id: "t1", name: "Alpha" }, host: { id: "p1", public_nickname: "Alice" },
+        participant_count: 1, participants: [
+          { id: "p1", public_nickname: "Alice", seat: 1, score: 0, correct_count: 7,
+            incorrect_count: 1, outcome: "won", winning_order: 1 },
+        ] },
+    ] }, new I18n("ru"), {}, vi.fn(), vi.fn(), vi.fn());
+    expect(ruView.textContent).toContain("\u0412\u0435\u0440\u043d\u044b\u0445 \u043e\u0442\u0432\u0435\u0442\u043e\u0432");
+    expect(ruView.textContent).toContain("\u041f\u043e\u0440\u044f\u0434\u043e\u043a \u043f\u043e\u0431\u0435\u0434\u044b");
+  });
 });

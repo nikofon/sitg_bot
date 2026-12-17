@@ -342,6 +342,7 @@ export class MiniAppShell {
     if (route.id === "author_profile" && "kind" in payload.resource && payload.resource.kind === "author_profile") {
       this.renderFrame(route, renderAuthorProfile(
         payload.resource, this.i18n, (path) => this.router.navigate(path),
+        (filters) => this.filters.write("author_profile", filters),
       ));
       return;
     }

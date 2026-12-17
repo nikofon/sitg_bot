@@ -141,6 +141,11 @@ export interface TournamentProfileGameParticipant {
   nickname: string;
   score: number | string;
   place: number | string | null;
+  /** Flat 7o3x counter facts; absent for SI participants. */
+  correct_count?: number | null;
+  incorrect_count?: number | null;
+  outcome?: string | null;
+  winning_order?: number | null;
 }
 
 export interface TournamentProfileGame {
@@ -195,6 +200,7 @@ export interface TournamentProfileResource {
   kind: "tournament_profile";
   state: "ready";
   type_key: string;
+  ruleset_key?: string;
   tournament: { id: string; name: string; slug: string };
   general: {
     name: string;
@@ -641,9 +647,16 @@ export interface PublicAuthor {
   question_count: number;
 }
 
+export interface AuthorRuleset {
+  key: string;
+  name: string;
+}
+
 export interface AuthorsResource {
   kind: "authors";
   state: "ready";
+  ruleset_key: string | null;
+  rulesets: AuthorRuleset[];
   items: PublicAuthor[];
 }
 
@@ -664,7 +677,10 @@ export interface AuthorProfileResource {
   kind: "author_profile";
   state: "ready";
   author: PublicAuthor;
+  ruleset_key: string | null;
+  rulesets: AuthorRuleset[];
   statistics: AuthorStatistics;
+  /** Empty for flat rulesets: they have no question values, never phantom rows. */
   by_value: Array<AuthorStatistics & { value: number }>;
 }
 
@@ -816,6 +832,20 @@ export interface PlayerProfileGameParticipant {
   place: number | null;
   global_rating_after?: number | null;
   tournament_rating_after?: number | null;
+  /** Flat 7o3x counter facts; absent for SI participants. */
+  correct_count?: number | null;
+  incorrect_count?: number | null;
+  outcome?: string | null;
+  winning_order?: number | null;
+}
+
+export interface PlayerFlatStatistics {
+  games: number;
+  won: number;
+  lost: number;
+  correct: number;
+  incorrect: number;
+  accuracy: number | null;
 }
 
 export interface PlayerProfileGamePacket {
@@ -864,6 +894,7 @@ export interface PlayerProfileResource {
   };
   si_question_stats: PlayerQuestionStat[] | null;
   si_statistics?: PlayerSiStatistics | null;
+  flat_statistics?: PlayerFlatStatistics | null;
   games: PlayerProfileGame[];
 }
 
@@ -873,6 +904,15 @@ export interface PlayerGameTheme {
     value: number;
     answers: Record<string, "correct" | "incorrect">;
   }>;
+}
+
+export type PlayerGameAnswerMark = "correct" | "incorrect" | "neutralized";
+
+/** One ordered question column of a flat 7o3x game; no text, answers or themes. */
+export interface PlayerGameQuestion {
+  index: number;
+  position: number;
+  answers: Record<string, PlayerGameAnswerMark>;
 }
 
 export interface PlayerGameResource {
@@ -886,7 +926,10 @@ export interface PlayerGameResource {
   played_at: string | null;
   participants: PlayerProfileGameParticipant[];
   packets?: PlayerProfileGamePacket[] | null;
+  ruleset?: { key: string; version: number } | null;
   themes: PlayerGameTheme[];
+  /** Flat ordered grid; SI games keep `themes` and send null here. */
+  questions?: PlayerGameQuestion[] | null;
 }
 
 export interface SuspicionRulesetStat {
