@@ -26,25 +26,23 @@ export function flatScorePair(participant: FlatParticipantFacts, i18n: I18n): HT
       String(participant.incorrect_count ?? 0)));
 }
 
-/** Won/lost/spectating badge; winners keep their chronological winning order.
+/** Won/lost badge; winners keep their chronological winning order.
  *
- * A null outcome with settled answers means the participant simply never hit a
- * target (place and counter pair carry the story) — no fabricated label. Only
- * participants without any counted answer are honestly shown as spectating.
+ * A null outcome carries no authoritative spectator fact: observers live in a
+ * separate backend record and never appear as participant rows, and an
+ * unanswered participant may simply have finished without answers. Only the
+ * backend-set won/lost outcomes are labeled; every other row keeps its counter
+ * pair and place without a fabricated status.
  */
 export function flatOutcomeBadge(participant: FlatParticipantFacts, i18n: I18n): HTMLElement | null {
   if (!hasFlatFacts(participant)) return null;
   const won = participant.outcome === "won";
   const lost = participant.outcome === "lost";
-  const spectating = !won && !lost
-    && !(participant.correct_count ?? 0) && !(participant.incorrect_count ?? 0);
-  if (!won && !lost && !spectating) return null;
-  const label = won ? i18n.t("profile.outcome_won")
-    : lost ? i18n.t("profile.outcome_lost")
-      : i18n.t("profile.outcome_spectator");
+  if (!won && !lost) return null;
+  const label = won ? i18n.t("profile.outcome_won") : i18n.t("profile.outcome_lost");
   const order = won && participant.winning_order != null ? participant.winning_order : null;
   return element("span", {
-    className: `game-participant-outcome outcome-${won ? "won" : lost ? "lost" : "spectator"}`,
+    className: `game-participant-outcome outcome-${won ? "won" : "lost"}`,
     title: order !== null ? `${i18n.t("profile.winning_order")}: ${order}` : undefined,
     "aria-label": order !== null ? `${label} (${i18n.t("profile.winning_order")}: ${order})` : label,
   }, order !== null ? `${label} · ${order}` : label);

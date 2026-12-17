@@ -951,7 +951,6 @@ export const en = {
   "profile.flat_statistics": "Answer statistics",
   "profile.outcome_won": "Won",
   "profile.outcome_lost": "Lost",
-  "profile.outcome_spectator": "Spectating",
   "profile.winning_order": "Winning order",
   "profile.question_grid": "Answers by question order",
   "profile.neutralized": "Neutralized",

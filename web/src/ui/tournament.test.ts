@@ -242,6 +242,8 @@ describe("tournament profile", () => {
                 correct_count: 7, incorrect_count: 1, outcome: "won", winning_order: 1 },
               { player_id: playerTwoId, nickname: "Player Two", score: 0, place: 2,
                 correct_count: 6, incorrect_count: 3, outcome: "lost", winning_order: null },
+              { player_id: "66666666-6666-6666-6666-666666666666", nickname: "No Answers", score: 0, place: 3,
+                correct_count: 0, incorrect_count: 0, outcome: null, winning_order: null },
             ],
           },
           {
@@ -273,6 +275,9 @@ describe("tournament profile", () => {
     expect(rows[0]!.querySelector(".game-participant-outcome")!.textContent).toBe("Won · 1");
     expect(rows[0]!.textContent).not.toContain("0 /");
     expect(rows[1]!.querySelector(".game-participant-outcome")!.textContent).toBe("Lost");
+    // Null outcome (0/0 unanswered) carries no spectator fact: no badge at all.
+    expect(rows[2]!.querySelector(".game-participant-outcome")).toBeNull();
+    expect(rows[2]!.querySelector(".flat-score-pair")!.textContent).toBe("0 / 0");
     // Legacy scalar zero is not presented as a flat performance fact.
     expect(cards[0]!.querySelector(".game-participant-score")!.classList.contains("flat-score-pair")).toBe(true);
     const tied = [...cards[1]!.querySelectorAll(".game-participant")];

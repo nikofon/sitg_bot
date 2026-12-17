@@ -953,7 +953,6 @@ export const ru: Record<MessageKey, string> = {
   "profile.flat_statistics": "Статистика ответов",
   "profile.outcome_won": "Победа",
   "profile.outcome_lost": "Поражение",
-  "profile.outcome_spectator": "Наблюдатель",
   "profile.winning_order": "Порядок победы",
   "profile.question_grid": "Ответы по порядку вопросов",
   "profile.neutralized": "Нейтрализовано",

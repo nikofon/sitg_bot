@@ -319,7 +319,7 @@ const flatParticipants: PlayerProfileResource["games"][number]["participants"] =
     score: 0, place: 2, correct_count: 6, incorrect_count: 3, outcome: "lost", winning_order: null,
   },
   {
-    participant_id: spectatorParticipantId, player_id: spectatorPlayerId, nickname: "Spectator",
+    participant_id: spectatorParticipantId, player_id: spectatorPlayerId, nickname: "No Answers",
     score: 0, place: null, correct_count: 0, incorrect_count: 0, outcome: null, winning_order: null,
   },
 ];
@@ -391,15 +391,33 @@ describe("flat 7o3x profile statistics", () => {
     expect(won.getAttribute("title")).toBe("Winning order: 2");
     expect(rows[1]!.querySelector(".game-participant-outcome")!.textContent).toBe("Lost");
     expect(rows[1]!.querySelector(".game-participant-outcome")!.className).toContain("outcome-lost");
-    // Terminal spectators get an honest context, not a fabricated opportunity.
-    expect(rows[2]!.querySelector(".game-participant-outcome")!.textContent).toBe("Spectating");
-    expect(rows[2]!.querySelector(".game-participant-outcome")!.getAttribute("title")).toBeNull();
+    // A null outcome carries no spectator fact: 0/0 unanswered rows keep pair and
+    // place without any fabricated status label.
+    expect(rows[2]!.querySelector(".game-participant-outcome")).toBeNull();
+    expect(rows[2]!.querySelector(".flat-score-pair")!.textContent).toBe("0 / 0");
     expect(root.querySelector(".profile-game-card b")).toBeNull();
     // SI rows keep the scalar score and never gain flat badges.
     const si = render(profile);
     expect(si.querySelector(".flat-score-pair")).toBeNull();
     expect(si.querySelector(".game-participant-outcome")).toBeNull();
     expect(si.querySelector(".game-participant-score")!.textContent).toBe("10");
+  });
+  it("labels only authoritative won/lost outcomes across null 0/0 and null nonzero rows", () => {
+    const participants: PlayerProfileResource["games"][number]["participants"] = [
+      { participant_id: participantOne, player_id: playerOneId, nickname: "Won", score: 0, place: 1,
+        correct_count: 7, incorrect_count: 1, outcome: "won", winning_order: 3 },
+      { participant_id: participantTwoId, player_id: playerTwoId, nickname: "Lost", score: 0, place: 2,
+        correct_count: 2, incorrect_count: 3, outcome: "lost", winning_order: null },
+      { participant_id: spectatorParticipantId, player_id: spectatorPlayerId, nickname: "Unanswered", score: 0, place: 3,
+        correct_count: 0, incorrect_count: 0, outcome: null, winning_order: null },
+      { participant_id: "99999999-9999-9999-9999-999999999999", player_id: spectatorPlayerId,
+        nickname: "Answered no target", score: 0, place: 4,
+        correct_count: 4, incorrect_count: 1, outcome: null, winning_order: null },
+    ];
+    const root = render({ ...flatProfile, games: [{ ...flatProfile.games[0]!, participants }] });
+    const badges = [...root.querySelectorAll(".profile-game-card .game-participant")]
+      .map((row) => row.querySelector(".game-participant-outcome")?.textContent ?? null);
+    expect(badges).toEqual(["Won · 3", "Lost", null, null]);
   });
 });
 
