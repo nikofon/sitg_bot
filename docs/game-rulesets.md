@@ -102,6 +102,45 @@ manager changes cannot alter it.
 Tournament type and ruleset can change during setup and become immutable at setup
 finalization. Assigned games always keep their original version and parameters.
 
+## 7o3x v1 foundation (not activated)
+
+`domain/seven_o_three_x.py` and `domain/seven_o_three_x_settings.py` implement a dormant
+planning/domain contract, **not a selectable or executable game ruleset yet**. Neither the
+default ruleset/content registries nor database descriptors register it. Packet services,
+persistent execution, creation flows, projections and statistics still require integration.
+
+- Identity is `7o3x`, version `1`; content schema is `7o3x.packet.v1`.
+- `FlatPacket` holds ordered `questions`, without themes or question values. The shared
+  `Question` fields and answer-matching logic are reused; `value=None` is internal only
+  and is omitted from flat JSON. SI still requires integer values and retains its JSON shape.
+- `SevenOThreeXSettings` exposes `correct_target=7`, `incorrect_target=3`, shared ready/message,
+  reveal, buzz, answer and between-question timings, pause permission and player limits.
+  The existing 12-player hard cap and shared setting validation apply. Targets are positive
+  integers, independent of packet length. Player defaults remain four; policy controls
+  defaults/overrides, and tournament types can narrow capacity. SI-specific parameters are absent.
+- `packet_play_unit` projects one **complete packet** with ordered pinned question revisions
+  and canonical `question` claims using logical question IDs. `fresh_packet_unit` returns
+  that entire unit or none if any participant's reservation/burn conflicts, or the packet is
+  blocked. A content adapter registered for the same key/version must supply this projection
+  from immutable stored placements; it must never return a fresh subset.
+- `prepare_assignment` requires exactly one selected packet and one compatible whole-packet
+  unit. It retains every question in placement order, independent of seed, snapshots all
+  parameters, and defensively freezes its plan mappings. Initial state contains `phase=lobby`,
+  zero-based `next_question=0` and `exposure_boundary=successful_start`. Execution must burn
+  every planned question for participants and consenting observers in the successful lobby
+  start/assignment transaction, not at an SI theme-list announcement. This is a contract for
+  the integration owner, not a change to the current SI start path.
+- `AnswerCounts` holds correct/incorrect counters and ordinary threshold classification.
+  The descending `ranking_key` puts winners first by persisted winning-answer event order;
+  all others compare correct descending then mistakes ascending. Equal keys are actual ties.
+  The execution owner supplies the effective winning event and enforces terminal buzz
+  ineligibility without removing participants/results or spectator access.
+
+Appeal effects on terminal eligibility/winning order, and progression when every participant
+is terminal while packet questions remain, are deliberately not decided by this foundation.
+The current scalar SI execution/scoring contract must accommodate counters and winning events
+before activation; do not encode counter pairs into SI points or synthesize themes.
+
 ## SI ruleset
 
 **SI** is the name of the currently implemented style of game flow. The existing

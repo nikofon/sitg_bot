@@ -75,6 +75,32 @@ reject multi-packet input instead of silently discarding packets. Limits include
 per document, 512 PDF pages, and 8 MiB of extracted text. Uploads retain the existing 4 MiB
 file and combined interpreted-content limits. These are separate from per-game SI limits.
 
+### Dormant 7o3x JSON contract
+
+The foundation exposes `FlatPacket`, `flat_packet_from_data` and `packet_to_json` for
+`7o3x.packet.v1`; uploads/publication/library services are **not yet integrated** with it.
+The dedicated parser requires a single object of this shape:
+
+```json
+{
+  "schema": "7o3x.packet.v1",
+  "name": "Packet name",
+  "questions": [
+    {"text": "Question text", "answer": "Primary answer", "authors": ["Author name"]}
+  ]
+}
+```
+
+Packet metadata (`year`, `lead_author`, `language`, `testers`) and all individual SI question
+fields except `value` are supported. Question order is array order; there are no themes,
+implicit authors inherited from themes, or point values. Explicit `authors` takes precedence
+over legacy `author`, and tester slots preserve namesakes. The parser rejects themes, values
+(including null), empty names/text/answers, invalid metadata/types and question counts outside
+1–4096. `schema` is required. SI parsing/serialization remains unchanged and is not dispatched
+to the new parser automatically. No 7o3x DOCX/PDF parsing is implemented or authorized.
+The [ruleset foundation](game-rulesets.md#7o3x-v1-foundation-not-activated) defines the
+whole-packet planning and question-identity contract for later integration.
+
 ## Initial import and verification
 
 1. An authorized administrator, tournament manager, or community uploader imports a DOCX, PDF, or JSON

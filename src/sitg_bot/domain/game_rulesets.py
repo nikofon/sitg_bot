@@ -9,7 +9,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from sitg_bot.domain.answers import matches_answer_pattern, normalize_answer
-from sitg_bot.domain.game_settings import GameSettings
+from sitg_bot.domain.game_settings import MAX_PLAYERS, GameSettings
 from sitg_bot.domain.packet import Packet
 
 
@@ -246,14 +246,7 @@ class SIGameRuleset:
         *,
         rejected_answers: Sequence[str] = (),
     ) -> bool:
-        normalized = normalize_answer(submitted)
-        if any(matches_answer_pattern(normalized, answer, exact=True)
-               for answer in rejected_answers):
-            return False
-        return any(
-            matches_answer_pattern(normalized, answer)
-            for answer in accepted_answers
-        )
+        return judge_text_answer(submitted, accepted_answers, rejected_answers=rejected_answers)
 
     def ranking_key(
         self,
@@ -280,11 +273,11 @@ class SIGameRuleset:
     ) -> tuple[ValidationViolation, ...]:
         settings = self._settings(parameters)
         violations: list[ValidationViolation] = []
-        if not 1 <= player_count <= 12:
+        if not 1 <= player_count <= MAX_PLAYERS:
             violations.append(
                 ValidationViolation(
                     "ruleset_player_limit_exceeded",
-                    {"minimum": 1, "maximum": 12, "actual": player_count},
+                    {"minimum": 1, "maximum": MAX_PLAYERS, "actual": player_count},
                 )
             )
         if packet_count < 1:
@@ -347,6 +340,19 @@ class SIGameRuleset:
         if not isinstance(parameters, GameSettings):
             raise TypeError("SI requires SI game settings")
         return parameters
+
+
+def judge_text_answer(
+    submitted: str,
+    accepted_answers: Sequence[str],
+    *,
+    rejected_answers: Sequence[str] = (),
+) -> bool:
+    """Shared answer judgment; rulesets do not redefine text matching."""
+    normalized = normalize_answer(submitted)
+    if any(matches_answer_pattern(normalized, answer, exact=True) for answer in rejected_answers):
+        return False
+    return any(matches_answer_pattern(normalized, answer) for answer in accepted_answers)
 
 
 class GameRulesetRegistry:

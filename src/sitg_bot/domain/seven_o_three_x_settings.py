@@ -1,0 +1,56 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, replace
+from typing import Any
+
+from sitg_bot.domain.game_settings import GameSettings
+
+
+@dataclass(frozen=True, slots=True)
+class SevenOThreeXSettings:
+    """Ruleset parameters only; access, appeals and mutability remain tournament policy."""
+
+    correct_target: int = 7
+    incorrect_target: int = 3
+    ready_delay: float = 3.0
+    message_delay: float = 3.0
+    question_token_delay: float = 0.6
+    question_token_target_chars: int = 18
+    question_fully_read_indication: bool = True
+    buzz_timer_countdown_delay: float = 0.0
+    buzz_timeout: float = 10.0
+    answer_timeout: float = 15.0
+    between_questions_delay: float = 3.0
+    pausing_allowed: bool = True
+    minimum_players: int = 4
+    maximum_players: int = 4
+
+    def __post_init__(self) -> None:
+        for name in ("correct_target", "incorrect_target"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        # Reuse the host's validation and technical limits without exposing SI settings.
+        GameSettings(**self.shared_parameters())
+
+    def shared_parameters(self) -> dict[str, Any]:
+        return {key: value for key, value in self.to_dict().items()
+                if key not in {"correct_target", "incorrect_target"}}
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_mapping(cls, values: Mapping[str, Any] | None = None) -> SevenOThreeXSettings:
+        values = values or {}
+        unknown = set(values) - set(cls.__dataclass_fields__)
+        if unknown:
+            raise ValueError(f"Unknown 7o3x setting: {sorted(unknown)[0]}")
+        return cls(**values)
+
+    def updated(self, changes: Mapping[str, Any]) -> SevenOThreeXSettings:
+        unknown = set(changes) - set(self.__dataclass_fields__)
+        if unknown:
+            raise ValueError(f"Unknown 7o3x setting: {sorted(unknown)[0]}")
+        return replace(self, **changes)
