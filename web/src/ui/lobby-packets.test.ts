@@ -193,3 +193,44 @@ describe("renderLobbyPackets sorting", () => {
     expect(changeFilters).not.toHaveBeenCalled();
   });
 });
+
+describe("renderLobbyPackets flat 7o3x packets", () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+  });
+
+  const flatLobby = {
+    settings: { correct_target: 7, incorrect_target: 3 },
+    selected_packets: [],
+    packet_suggestions: [
+      { packet_id: "f1", name: "Flat One", year: 2021, published_at: "2025-01-01T00:00:00Z",
+        lead_author: "A", authors: ["A"], fresh_play_unit_count: 1, total_play_unit_count: 1,
+        playable_for_all: true, content_schema: "7o3x.packet.v1", question_count: 12 },
+      { packet_id: "f2", name: "Flat Two", year: 2020, published_at: "2024-01-01T00:00:00Z",
+        lead_author: "B", authors: ["B"], fresh_play_unit_count: 0, total_play_unit_count: 1,
+        playable_for_all: true, content_schema: "7o3x.packet.v1", question_count: 10 },
+    ],
+    available_actions: ["packet_select"],
+  } as unknown as LobbyResource;
+
+  it("shows question counts and whole-packet freshness instead of theme counters", () => {
+    const root = renderLobbyPackets(flatLobby, new I18n("en"), {}, true, vi.fn()).element;
+    const one = root.querySelector<HTMLElement>('[data-packet-id="f1"]')!;
+    expect(one.textContent).toContain("Questions");
+    expect(one.textContent).toContain("12");
+    expect(one.textContent).toContain("Fresh for every player");
+    expect(one.textContent).not.toContain("1 / 1");
+    const two = root.querySelector<HTMLElement>('[data-packet-id="f2"]')!;
+    expect(two.textContent).toContain("10");
+    expect(two.textContent).toContain("Already played");
+  });
+
+  it("uses truthful whole-packet freshness sort labels", () => {
+    const root = renderLobbyPackets(flatLobby, new I18n("en"), {}, true, vi.fn()).element;
+    const sort = root.querySelector<HTMLSelectElement>("select[aria-label='Sort packets']")!;
+    const labels = Array.from(sort.options, (option) => option.textContent ?? "");
+    expect(labels.some((label) => label.includes("Whole-fresh"))).toBe(true);
+    expect(labels.some((label) => label.includes("Fresh themes"))).toBe(false);
+  });
+});

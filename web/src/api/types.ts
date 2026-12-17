@@ -252,6 +252,8 @@ export interface TournamentManagerSettingsResource {
   available_actions: string[];
   type_options: string[];
   ruleset_options: string[];
+  // Server-provided compatibility: ruleset keys selectable with each type key.
+  type_ruleset_options?: Array<{ key: string; name: string; rulesets: string[] }>;
   policies: Record<string, unknown>;
   default_parameters: Record<string, unknown>;
   player_mutable_parameters: string[];
@@ -405,6 +407,10 @@ export interface LobbyPacket {
   blocked: boolean;
   total_play_unit_count: number;
   fresh_play_unit_count: number;
+  // Flat 7o3x packets carry their content schema and real question count; a
+  // flat play unit is the whole packet, so its 0/1 unit counts are never shown.
+  content_schema?: string | null;
+  question_count?: number | null;
   validation_violations: Array<{ code: string; details?: Record<string, unknown> }>;
 }
 
@@ -461,6 +467,9 @@ export interface OngoingLobby {
     fresh_play_unit_count: number;
     total_play_unit_count: number;
     playable_for_all: boolean;
+    content_schema?: string | null;
+    question_count?: number | null;
+    whole_packet_fresh?: boolean | null;
   }>;
   is_member: boolean;
   viewer_role: "player" | "observer" | null;
@@ -473,6 +482,8 @@ export interface OngoingGame {
   tournament_name: string;
   status: string;
   phase: string;
+  // Pinned ruleset identity; null for games created before it was projected.
+  ruleset?: { key: string; version: number } | null;
   participant_count: number;
   participants: string[];
   observing: boolean;
@@ -1062,6 +1073,9 @@ export interface TournamentPacket {
   library_viewable: boolean;
   total_play_unit_count: number;
   fresh_play_unit_count: number;
+  content_schema?: string | null;
+  question_count?: number | null;
+  whole_packet_fresh?: boolean | null;
 }
 
 export interface TournamentPacketsResource {

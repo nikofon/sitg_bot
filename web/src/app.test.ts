@@ -748,6 +748,53 @@ describe("MiniAppShell", () => {
     });
   });
 
+  it("renders flat 7o3x lobby settings with targets and without SI demos or theme categories", async () => {
+    const flatNames = [
+      "correct_target", "incorrect_target", "ready_delay", "message_delay",
+      "question_token_delay", "question_token_target_chars", "question_fully_read_indication",
+      "buzz_timer_countdown_delay", "buzz_timeout", "answer_timeout", "between_questions_delay",
+      "pausing_allowed", "minimum_players", "maximum_players",
+    ];
+    const integerNames = new Set(["correct_target", "incorrect_target", "minimum_players",
+      "maximum_players", "question_token_target_chars"]);
+    const booleanNames = new Set(["pausing_allowed", "question_fully_read_indication"]);
+    const flatValues: Record<string, unknown> = {
+      correct_target: 7, incorrect_target: 3, ready_delay: 3, message_delay: 3,
+      question_token_delay: 0.6, question_token_target_chars: 18,
+      question_fully_read_indication: true, buzz_timer_countdown_delay: 0, buzz_timeout: 10,
+      answer_timeout: 15, between_questions_delay: 3, pausing_allowed: true,
+      minimum_players: 4, maximum_players: 4,
+    };
+    const { root } = lobbyShell("settings", {
+      settings: flatValues,
+      mutable_parameters: flatNames,
+      setting_descriptors: flatNames.map((name) => ({
+        name, value: flatValues[name],
+        value_type: booleanNames.has(name) ? "boolean" : integerNames.has(name) ? "integer" : "number",
+        description_key: `ruleset.7o3x.${name}.description`, options: [],
+      })),
+    });
+    await vi.waitFor(() => expect(root.querySelector('input[name="setting:correct_target"]')).not.toBeNull());
+    const headings = Array.from(root.querySelectorAll(".descriptor-category"), (node) => node.textContent);
+    expect(headings).toEqual([
+      "Number of players", "Win/loss answer targets", "Question appearance", "Message timings", "Other settings",
+    ]);
+    expect(headings).not.toContain("Theme count");
+    expect(headings).not.toContain("Question values");
+    // The SI theme-based message-flow preview is irrelevant for flat settings.
+    expect(root.querySelector(".setting-demo")).toBeNull();
+    // Targets render with typed integer editors and localized labels.
+    const correct = root.querySelector<HTMLInputElement>('input[name="setting:correct_target"]')!;
+    expect(correct.type).toBe("number");
+    expect(correct.value).toBe("7");
+    expect(root.textContent).toContain("Correct answers to win");
+    expect(root.textContent).toContain("Incorrect answers to lose");
+    // No SI-only controls leak into the flat form.
+    expect(root.querySelector('input[name="setting:theme_count"]')).toBeNull();
+    expect(root.querySelector('input[name="setting:question_values"]')).toBeNull();
+    expect(root.querySelector('input[name="setting:minus_multiplier"]')).toBeNull();
+  });
+
   it.each(["en", "ru"] as const)("exposes every lobby timing control with %s labels and saves fractional delays", async (locale) => {
     const { root, fetcher } = lobbyShell("settings", {
       settings: Object.fromEntries(timingNames.map((name) => [name, 1])),
@@ -1076,6 +1123,45 @@ describe("MiniAppShell", () => {
     expect(root.querySelector(".shell-nav")).toBeNull();
     expect(fetcher.mock.calls[1]?.[0]).toBe("/api/miniapp/routes/resolve?path=%2Fhistory");
     expect(platform.initialize).toHaveBeenCalledOnce();
+  });
+
+  it("renders ongoing game cards with ruleset identity and flat lobby packets", async () => {
+    window.history.replaceState({}, "", "/ongoing");
+    const resource = {
+      kind: "ongoing", state: "ready",
+      lobbies: [{
+        id: "lobby-1", version: 1, tournament_id: "cup", tournament_name: "Flat Cup",
+        invitation_code: "invite", max_players: 4, searching: false, expires_at: "2099-01-01T00:00:00Z",
+        members: [{ display_name: "Alice", role: "player", ready: true }],
+        selected_packets: [{
+          packet_id: "f1", name: "Flat One", lead_author: "A", year: 2021,
+          fresh_play_unit_count: 1, total_play_unit_count: 1, playable_for_all: true,
+          content_schema: "7o3x.packet.v1", question_count: 12, whole_packet_fresh: true,
+        }],
+        is_member: true, viewer_role: "player", viewer_manages: false,
+      }],
+      games: [{
+        id: "game-1", tournament_id: "cup", tournament_name: "Flat Cup", status: "active",
+        phase: "question", ruleset: { key: "7o3x", version: 1 }, participant_count: 2,
+        participants: ["Alice", "Bob"], observing: false, observing_policy: "unlimited",
+        managed: false, fresh_content_count: 0, confirmation_required: false, can_observe: true,
+      }],
+    };
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+      if (String(url).endsWith("/session")) return response({ csrf_token: "csrf-test-token", expires_at: "2099-01-01", locale: "en" });
+      return response({ locale: "en", authorization: { allowed: true }, resource });
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    shell = new MiniAppShell(root, new ApiClient("signed-init-data", fetcher), new Router(), new FakePlatform(), false);
+    shell.start();
+    await vi.waitFor(() => expect(root.textContent).toContain("Flat Cup"));
+    // Game card shows the pinned ruleset identity.
+    expect(root.textContent).toContain("7o3x v1");
+    // Flat lobby packet shows question count + whole-packet freshness, not theme counters.
+    expect(root.textContent).toContain("Questions: 12");
+    expect(root.textContent).toContain("Fresh for every player");
+    expect(root.textContent).not.toContain("1/1");
   });
 
   it("renders a canonical access error without retrying a forbidden action", async () => {
@@ -1825,6 +1911,70 @@ describe("MiniAppShell", () => {
     expect(mutations[0]).toMatchObject({ expected_version: 4, command: "configure", kind: "first",
       values: { stage_type: "swiss", round_count: 8, players_per_game: 3,
         place_points: ["4", "3", "2", "1"], score_multiplier: "0.02" } });
+  });
+
+  it("filters ruleset choices by type and resets parameters when the ruleset changes", async () => {
+    window.history.replaceState({}, "", "/manager/tournaments/ref/settings");
+    const resource = {
+      kind: "manager_settings", state: "ready", settings_version: 4, finalized_at: null,
+      available_actions: ["update_competition", "update_metadata", "update_policy"],
+      policies: {}, default_parameters: { theme_count: 5 }, player_mutable_parameters: ["theme_count"],
+      author_names: [], authors: [], registration_requirements: [],
+      type_options: ["classic", "ladder"], ruleset_options: ["7o3x", "si"],
+      type_ruleset_options: [
+        { key: "classic", name: "Classic", rulesets: ["si"] },
+        { key: "ladder", name: "Ladder", rulesets: ["7o3x", "si"] },
+      ],
+      registration_enabled: false, ignore_late_registrations: true,
+      packet_assignment_count: 0, membership_count: 4, manager_count: 1,
+      setting_descriptors: [
+        { name: "theme_count", value_type: "integer", description_key: "ruleset.si.theme_count.description", value: 5, options: [] },
+      ],
+      policy_descriptors: [],
+      tournament: { id: "cup", name: "Cup", slug: "cup", description: "", status: "active",
+        type_key: "ladder", ruleset_key: "si", visibility: "public", language: "en",
+        payment_type: "free", pricing_plans: [], authors: [] },
+    };
+    const mutations: Array<Record<string, any>> = [];
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (url, options) => {
+      if (String(url).endsWith("/session")) return response({ csrf_token: "csrf-test-token", expires_at: "2099-01-01", locale: "en" });
+      if (options?.method === "POST") {
+        mutations.push(JSON.parse(String(options.body)));
+        return response(resource);
+      }
+      return response({ locale: "en", authorization: { allowed: true }, resource });
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    shell = new MiniAppShell(root, new ApiClient("signed-init-data", fetcher), new Router(), new FakePlatform(), false);
+    shell.start();
+    await vi.waitFor(() => expect(root.querySelector("form.settings-form")).not.toBeNull());
+
+    const typeSelect = root.querySelector<HTMLSelectElement>("[name=type_key]")!;
+    const rulesetSelect = root.querySelector<HTMLSelectElement>("[name=game_ruleset_key]")!;
+    const optionValues = (select: HTMLSelectElement): string[] =>
+      Array.from(select.options, (option) => option.value);
+
+    // Ladder offers both server-provided rulesets; Classic keeps 7o3x unavailable.
+    expect(typeSelect.disabled).toBe(false);
+    expect(optionValues(rulesetSelect)).toEqual(["7o3x", "si"]);
+    typeSelect.value = "classic";
+    typeSelect.dispatchEvent(new Event("change"));
+    expect(optionValues(rulesetSelect)).toEqual(["si"]);
+    typeSelect.value = "ladder";
+    typeSelect.dispatchEvent(new Event("change"));
+    expect(optionValues(rulesetSelect)).toEqual(["7o3x", "si"]);
+
+    // Switching to 7o3x surfaces the reset note and submits no stale SI parameters.
+    rulesetSelect.value = "7o3x";
+    rulesetSelect.dispatchEvent(new Event("change"));
+    expect(root.textContent).toContain("Changing the ruleset resets the gameplay settings");
+    root.querySelector<HTMLFormElement>("form.settings-form")!.requestSubmit();
+    await vi.waitFor(() => expect(mutations).toHaveLength(1));
+    expect(mutations[0]).toMatchObject({
+      game_ruleset_key: "7o3x", type_key: "ladder",
+      default_parameters: {}, player_mutable_parameters: [],
+    });
   });
 
   it("saves Classic round access, manual seeding, and stage starts with current versions", async () => {

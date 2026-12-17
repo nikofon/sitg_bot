@@ -130,6 +130,7 @@ from sitg_bot.application.contracts import (
     TournamentClassicUpdateOperation,
     TournamentCompleteOperation,
     TournamentCreateOperation,
+    TournamentCreationOptionsOperation,
     TournamentFinalizeOperation,
     TournamentInfoOperation,
     TournamentListOperation,
@@ -920,6 +921,8 @@ class ApplicationGateway:
             )
         if isinstance(operation, TokenClaimOperation):
             return await self._tokens().claim_token_once(operation.request_id, player_id)
+        if isinstance(operation, TournamentCreationOptionsOperation):
+            return {"types": await self.tournaments.creation_options()}
         if isinstance(operation, TournamentCreateOperation):
             return await self.tournaments.create_tournament(
                 token_id=operation.token_id,

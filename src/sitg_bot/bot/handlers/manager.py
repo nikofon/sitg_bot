@@ -32,6 +32,7 @@ from sitg_bot.bot.presenters.render import send_message_model
 from sitg_bot.bot.state import (
     BotBackend,
     DeliveredCreationTokenState,
+    GatewayCallError,
     NavigationState,
     PacketDraftState,
     TokenInventoryState,
@@ -261,6 +262,62 @@ def _language_prompt(localization: LocalizationService, locale: str) -> MessageM
         localization.text("tournament_create.language.prompt", locale),
         tournament_language_keyboard(localization, locale),
     )
+
+
+async def _creation_ruleset_choices(
+    backend: BotBackend, claim: TelegramUpdateClaim, state: FSMContext, type_key: str,
+) -> tuple[str, ...] | None:
+    """Server-provided ruleset keys compatible with the type; None when unavailable.
+
+    Choices come from the active descriptors, so dormant rulesets are never
+    advertised and Classic keeps offering only its compatible rulesets.
+    """
+    data = await state.get_data()
+    cached = data.get("creation_ruleset_choices")
+    if not isinstance(cached, dict) or type_key not in cached:
+        try:
+            options = await backend.tournament_creation_options(claim)
+        except GatewayCallError:
+            return None
+        cached = {
+            str(option.get("key")): [str(item) for item in option.get("rulesets") or ()]
+            for option in options
+        }
+        await state.update_data(creation_ruleset_choices=cached)
+    return tuple(cached.get(type_key) or ())
+
+
+def _ruleset_prompt(
+    choices: tuple[str, ...], localization: LocalizationService, locale: str,
+) -> MessageModel:
+    suggested = "si" if "si" in choices else choices[0]
+    return MessageModel(
+        localization.text("tournament_create.ruleset.prompt", locale, suggested=suggested),
+        ReplyKeyboardModel(
+            rows=(tuple(choices), (localization.text("button.back", locale),)), one_time=True,
+        ),
+    )
+
+
+async def _send_ruleset_prompt(
+    message: Message,
+    backend: BotBackend,
+    claim: TelegramUpdateClaim,
+    state: FSMContext,
+    localization: LocalizationService,
+    locale: str,
+) -> None:
+    data = await state.get_data()
+    choices = await _creation_ruleset_choices(
+        backend, claim, state, str(data.get("type_key") or "ladder"),
+    )
+    if not choices:
+        await send_message_model(
+            message,
+            MessageModel(localization.text("tournament_create.options_unavailable", locale)),
+        )
+        return
+    await send_message_model(message, _ruleset_prompt(choices, localization, locale))
 
 
 async def _answer_with_flood_retry(message: Message, model: MessageModel) -> Message:
@@ -631,6 +688,8 @@ async def handle_tournament_slug(
 @router.message(StateFilter(TournamentCreationState.entering_type), F.text)
 async def handle_tournament_type(
     message: Message,
+    backend: BotBackend,
+    telegram_update_claim: TelegramUpdateClaim,
     localization: LocalizationService,
     locale: str,
     state: FSMContext,
@@ -658,12 +717,19 @@ async def handle_tournament_type(
         return
     await state.update_data(type_key=value)
     await state.set_state(TournamentCreationState.entering_ruleset)
-    await send_message_model(message, _creation_prompt("ruleset", "si", localization, locale))
+    await _send_ruleset_prompt(
+        message, backend, telegram_update_claim, state, localization, locale,
+    )
 
 
 @router.message(StateFilter(TournamentCreationState.entering_ruleset), F.text)
 async def handle_tournament_ruleset(
-    message: Message, localization: LocalizationService, locale: str, state: FSMContext
+    message: Message,
+    backend: BotBackend,
+    telegram_update_claim: TelegramUpdateClaim,
+    localization: LocalizationService,
+    locale: str,
+    state: FSMContext,
 ) -> None:
     value = (message.text or "").strip().casefold()
     if _is_label(message.text or "", "button.back", localization):
@@ -676,7 +742,17 @@ async def handle_tournament_ruleset(
             ),
         )
         return
-    if value != "si":
+    data = await state.get_data()
+    choices = await _creation_ruleset_choices(
+        backend, telegram_update_claim, state, str(data.get("type_key") or "ladder"),
+    )
+    if choices is None:
+        await send_message_model(
+            message,
+            MessageModel(localization.text("tournament_create.options_unavailable", locale)),
+        )
+        return
+    if value not in choices:
         await send_message_model(
             message, MessageModel(localization.text("tournament_create.ruleset.invalid", locale))
         )
@@ -690,17 +766,18 @@ async def handle_tournament_ruleset(
 
 @router.message(StateFilter(TournamentCreationState.entering_visibility), F.text)
 async def handle_tournament_visibility(
-    message: Message, localization: LocalizationService, locale: str, state: FSMContext
+    message: Message,
+    backend: BotBackend,
+    telegram_update_claim: TelegramUpdateClaim,
+    localization: LocalizationService,
+    locale: str,
+    state: FSMContext,
 ) -> None:
     value = (message.text or "").strip().casefold()
     if _is_label(message.text or "", "button.back", localization):
-        data = await state.get_data()
         await state.set_state(TournamentCreationState.entering_ruleset)
-        await send_message_model(
-            message,
-            _creation_prompt(
-                "ruleset", str(data.get("game_ruleset_key") or "si"), localization, locale
-            ),
+        await _send_ruleset_prompt(
+            message, backend, telegram_update_claim, state, localization, locale,
         )
         return
     if value not in {"private", "public"}:

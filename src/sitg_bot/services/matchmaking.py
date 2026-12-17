@@ -705,13 +705,19 @@ class InvitationMatchmakingService:
             )
             .order_by(PregameLobbyMemberRecord.join_order)
         )).mappings().all()
-        packet_names = await session.scalars(
-            select(PacketVersionRecord.name)
+        packet_rows = (await session.execute(
+            select(PacketVersionRecord.name, PacketVersionRecord.id,
+                   PacketVersionRecord.content_schema)
             .join(PregameLobbyPacketRecord,
                   PregameLobbyPacketRecord.packet_version_id == PacketVersionRecord.id)
             .where(PregameLobbyPacketRecord.lobby_id == lobby.id)
             .order_by(PregameLobbyPacketRecord.selection_order)
-        )
+        )).all()
+        # Real question counts for flat packets; a flat play unit is the whole
+        # packet, so the summary must not present the 0/1 unit counters.
+        flat_counts = await flat_question_counts(session, [
+            row.id for row in packet_rows if row.content_schema == FLAT_PACKET_SCHEMA
+        ])
         return {
             "tournament_name": tournament_name,
             "supports_random_packet": type_key != "classic",
@@ -721,7 +727,14 @@ class InvitationMatchmakingService:
             "max_players": lobby.max_players,
             "settings": dict(lobby.settings),
             "members": [dict(row) for row in rows],
-            "selected_packets": [{"name": name} for name in packet_names],
+            "selected_packets": [
+                {
+                    "name": row.name,
+                    "content_schema": row.content_schema,
+                    "question_count": flat_counts.get(row.id),
+                }
+                for row in packet_rows
+            ],
         }
 
     @staticmethod

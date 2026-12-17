@@ -213,6 +213,80 @@ def test_theme_count_setting_accepts_the_maximum_sentinel() -> None:
     assert InteractiveConsole._setting_value("question_token_target_chars", "18") == 18
 
 
+def test_setting_value_parses_flat_integer_and_boolean_targets() -> None:
+    # Flat 7o3x integer targets must reach the backend as ints, not floats.
+    assert InteractiveConsole._setting_value("correct_target", "7") == 7
+    assert InteractiveConsole._setting_value("incorrect_target", "3") == 3
+    assert InteractiveConsole._setting_value("minimum_players", "4") == 4
+    assert InteractiveConsole._setting_value("maximum_players", "4") == 4
+    assert InteractiveConsole._setting_value("question_fully_read_indication", "off") is False
+
+
+def test_score_text_renders_scalar_and_flat_pair_scores() -> None:
+    assert InteractiveConsole._score_text({"score": 120}) == "120"
+    assert InteractiveConsole._score_text(
+        {"score": {"correct": 7, "incorrect": 2}}
+    ) == "7 correct / 2 incorrect"
+    assert InteractiveConsole._score_text(
+        {"score": {"correct": 7, "incorrect": 3}, "outcome": "won"}
+    ) == "7 correct / 3 incorrect (won)"
+
+
+def test_show_lobby_renders_flat_settings_without_si_theme_keys(capsys) -> None:
+    from sitg_bot.domain.seven_o_three_x_settings import SevenOThreeXSettings
+
+    InteractiveConsole._show_lobby({
+        "id": "lobby-1", "status": "assembling", "tournament_id": "t-1",
+        "invitation_code": "invite", "max_players": 4,
+        "hybrid_matchmaking_available": True, "searching": False,
+        "selected_packets": [{
+            "name": "Flat packet", "fresh_play_unit_count": 1, "total_play_unit_count": 1,
+        }],
+        "available_play_unit_count": 1, "validation_violations": [],
+        "settings": SevenOThreeXSettings().to_dict(),
+        "members": [],
+    })
+    out = capsys.readouterr().out
+    # Flat targets render; the SI-only value/theme block and its .format keys do not.
+    assert "targets: correct=7, incorrect=3" in out
+    assert "values=" not in out
+    assert "game→theme=" not in out
+
+
+def test_show_game_flat_question_omits_null_value_and_shows_pair_results(capsys) -> None:
+    InteractiveConsole._show_game({
+        "id": "game-1", "tournament_id": "t-1", "game_ruleset": "7o3x",
+        "game_ruleset_version": 1, "status": "active", "phase": "question", "version": 2,
+        "participants": [],
+        "question": {
+            "sequence": 3, "value": None, "text": "Question text",
+            "accepted_buzzer_id": None, "form": "text", "revealed_answer": None,
+        },
+    })
+    out = capsys.readouterr().out
+    assert "Question 3: Question text" in out
+    assert "for None" not in out
+
+    InteractiveConsole._show_game({
+        "id": "game-2", "tournament_id": "t-1", "game_ruleset": "7o3x",
+        "game_ruleset_version": 1, "status": "finalized", "phase": "results", "version": 9,
+        "participants": [{
+            "place": 1, "display_name": "Ann", "rating": 1050,
+            "score": {"correct": 7, "incorrect": 1}, "outcome": "won",
+        }],
+        "question": None,
+    })
+    out = capsys.readouterr().out
+    assert "1. Ann: 7 correct / 1 incorrect (won)" in out
+
+
+def test_show_game_event_scoreboard_renders_flat_pair_scores(capsys) -> None:
+    InteractiveConsole._show_game_event({
+        "sequence": 4, "kind": "scoreboard",
+        "payload": {"players": [{"display_name": "Ann", "score": {"correct": 5, "incorrect": 2}}]},
+    })
+    assert "Ann: 5 correct / 2 incorrect" in capsys.readouterr().out
+
 async def test_manager_selection_scopes_info_settings_and_finalization(
     console: tuple[InteractiveConsole, RecordingClient],
 ) -> None:

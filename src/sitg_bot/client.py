@@ -1057,23 +1057,36 @@ class InteractiveConsole:
                 f"token target={settings.get('question_token_target_chars')} chars, "
                 f"pausing={settings.get('pausing_allowed')}"
             )
-            print(
-                f"  values={settings.get('question_values')}, "
-                f"minus multiplier={settings.get('minus_multiplier')}, "
-                f"themes={settings.get('theme_count')}"
-            )
-            print(
-                "  game→theme={game_start_to_first_theme_delay:g}s, "
-                "theme→question={theme_to_first_question_delay:g}s, "
-                "cost→text={question_cost_announcement_delay:g}s, "
-                "text→buzz timer={buzz_timer_countdown_delay:g}s".format(**settings)
-            )
-            print(
-                "  questions={between_questions_delay:g}s, "
-                "last question→complete={last_question_to_theme_complete_delay:g}s, "
-                "complete→scores={theme_complete_to_scoreboard_delay:g}s, "
-                "scores→theme={between_themes_delay:g}s".format(**settings)
-            )
+            if "correct_target" in settings:
+                # Flat 7o3x lobby: counter targets plus the applicable shared
+                # timings; it has no themes, question values or theme-flow delays.
+                print(
+                    f"  targets: correct={settings.get('correct_target')}, "
+                    f"incorrect={settings.get('incorrect_target')}"
+                )
+                print(
+                    "  text→buzz timer={buzz_timer_countdown_delay:g}s, "
+                    "buzz={buzz_timeout:g}s, answer={answer_timeout:g}s, "
+                    "questions={between_questions_delay:g}s".format(**settings)
+                )
+            else:
+                print(
+                    f"  values={settings.get('question_values')}, "
+                    f"minus multiplier={settings.get('minus_multiplier')}, "
+                    f"themes={settings.get('theme_count')}"
+                )
+                print(
+                    "  game→theme={game_start_to_first_theme_delay:g}s, "
+                    "theme→question={theme_to_first_question_delay:g}s, "
+                    "cost→text={question_cost_announcement_delay:g}s, "
+                    "text→buzz timer={buzz_timer_countdown_delay:g}s".format(**settings)
+                )
+                print(
+                    "  questions={between_questions_delay:g}s, "
+                    "last question→complete={last_question_to_theme_complete_delay:g}s, "
+                    "complete→scores={theme_complete_to_scoreboard_delay:g}s, "
+                    "scores→theme={between_themes_delay:g}s".format(**settings)
+                )
         if not lobby.get("members"):
             print("Members: none (the lobby may already have been consumed)")
         for member in lobby.get("members", []):
@@ -1103,14 +1116,17 @@ class InteractiveConsole:
             )
         question = game.get("question")
         if question and game["phase"] == "question":
+            # Flat 7o3x questions carry no point value; never print "for None".
+            value = question.get("value")
+            value_label = f" for {value}" if value is not None else ""
             if question.get("accepted_buzzer_id") is None:
                 if question["text"]:
                     print(
-                        f"Question {question['sequence']} for {question['value']}: "
+                        f"Question {question['sequence']}{value_label}: "
                         f"{question['text']}"
                     )
                 else:
-                    print(f"Question for {question['value']}: waiting for text")
+                    print(f"Question{value_label}: waiting for text")
             else:
                 print(f"Player {question['accepted_buzzer_id']} buzzed; form: {question['form']}")
         if question and question.get("revealed_answer") is not None:
@@ -1156,7 +1172,8 @@ class InteractiveConsole:
             print("Results:")
             for player in sorted(game["participants"], key=lambda item: item["place"] or 99):
                 print(
-                    f"  {player['place']}. {player['display_name']}: {player['score']} "
+                    f"  {player['place']}. {player['display_name']}: "
+                    f"{InteractiveConsole._score_text(player)} "
                     f"(rating {player['rating']})"
                 )
         elif game.get("rating_pending"):
@@ -1275,9 +1292,19 @@ class InteractiveConsole:
         elif kind == "scoreboard":
             print("\nScores:")
             for player in payload["players"]:
-                print(f"  {player['display_name']}: {player['score']}")
+                print(f"  {player['display_name']}: {InteractiveConsole._score_text(player)}")
         else:
             print(f"\n[{event['sequence']}] {kind}: {payload}")
+
+    @staticmethod
+    def _score_text(player: dict[str, Any]) -> str:
+        """Scalar SI score, or the flat correct/incorrect pair with its outcome."""
+        score = player.get("score")
+        if not isinstance(score, dict):
+            return str(score)
+        text = f"{score.get('correct', 0)} correct / {score.get('incorrect', 0)} incorrect"
+        outcome = player.get("outcome")
+        return f"{text} ({outcome})" if outcome else text
 
     @staticmethod
     def _show_packets(packets: list[dict[str, Any]]) -> None:
@@ -1414,9 +1441,12 @@ class InteractiveConsole:
 
     @staticmethod
     def _setting_value(name: str, value: str) -> object:
-        if name == "pausing_allowed":
+        if name in {"pausing_allowed", "question_fully_read_indication"}:
             return InteractiveConsole._boolean_value(value)
-        if name in {"question_token_target_chars", "theme_count"}:
+        if name in {
+            "question_token_target_chars", "theme_count",
+            "correct_target", "incorrect_target", "minimum_players", "maximum_players",
+        }:
             if name == "theme_count" and value.strip().casefold() == "max":
                 return "max"
             return int(value)

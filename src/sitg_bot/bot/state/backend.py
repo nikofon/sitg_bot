@@ -60,6 +60,7 @@ from sitg_bot.application.contracts import (
     TournamentChatOpenOperation,
     TournamentChatQuitOperation,
     TournamentCreateOperation,
+    TournamentCreationOptionsOperation,
     TournamentInfoOperation,
     TournamentManagerManagementLinkOperation,
     TournamentRegisterOperation,
@@ -392,6 +393,17 @@ class BotBackend:
             ),
         )
         return TokenRequestState.model_validate(response.data)
+
+    async def tournament_creation_options(self, claim: TelegramUpdateClaim) -> tuple[dict, ...]:
+        """Server-provided active type descriptors and compatible ruleset keys."""
+        response = await self._execute(
+            claim,
+            TournamentCreationOptionsOperation(
+                action=ActionCode.TOURNAMENT_CREATION_OPTIONS
+            ),
+        )
+        data = response.data if isinstance(response.data, dict) else {}
+        return tuple(cast(list, data.get("types") or ()))
 
     async def create_tournament(
         self,

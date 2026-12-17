@@ -202,3 +202,41 @@ describe("renderTournamentPackets", () => {
     }
   });
 });
+
+describe("renderTournamentPackets flat 7o3x packets", () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+  });
+
+  const flat: TournamentPacket[] = [
+    { ...packet, packet_id: "f1", name: "Flat One", content_schema: "7o3x.packet.v1",
+      question_count: 12, fresh_play_unit_count: 1, total_play_unit_count: 1,
+      whole_packet_fresh: true },
+    { ...packet, packet_id: "f2", name: "Flat Two", content_schema: "7o3x.packet.v1",
+      question_count: 10, fresh_play_unit_count: 0, total_play_unit_count: 1,
+      whole_packet_fresh: false },
+  ];
+
+  it("shows question counts and whole-packet freshness, not theme counters", () => {
+    const root = renderTournamentPackets(flat, new I18n("en"), {}, vi.fn(), {
+      viewInLibrary: vi.fn(), toggleBlock: vi.fn(),
+    });
+    const one = root.querySelector<HTMLElement>('[data-packet-id="f1"]')!;
+    expect(one.textContent).toContain("Questions");
+    expect(one.textContent).toContain("12");
+    expect(one.textContent).toContain("Fresh for every player");
+    expect(one.textContent).not.toContain("1 / 1");
+    const two = root.querySelector<HTMLElement>('[data-packet-id="f2"]')!;
+    expect(two.textContent).toContain("Already played");
+  });
+
+  it("uses truthful whole-packet freshness sort labels", () => {
+    const root = renderTournamentPackets(flat, new I18n("en"), {}, vi.fn(), {
+      viewInLibrary: vi.fn(), toggleBlock: vi.fn(),
+    });
+    const sort = root.querySelector<HTMLSelectElement>("select[aria-label='Sort packets']")!;
+    const labels = Array.from(sort.options, (option) => option.textContent ?? "");
+    expect(labels.some((label) => label.includes("Whole-fresh"))).toBe(true);
+  });
+});

@@ -1,4 +1,5 @@
 import type { TournamentPacket } from "../api/types";
+import { FLAT_PACKET_SCHEMA } from "../api/types";
 import type { I18n } from "../i18n";
 import type { MessageKey } from "../i18n/en";
 import { element } from "./dom";
@@ -21,6 +22,12 @@ export function renderTournamentPackets(
   const cards = new Map<string, { node: HTMLElement; signature: string; packet: TournamentPacket }>();
   const normalize = (value: string): string => value.trim().toLocaleLowerCase(i18n.locale);
   let sortMode: "default" | "fresh_zeroes_last" | "fresh" | "fresh_asc" | "name_asc" | "name_desc" | "year_asc" | "year_desc" = "fresh_zeroes_last";
+  // A tournament pins one ruleset, so freshness sort labels stay truthful for
+  // flat whole-packet freshness (0/1) versus SI fresh theme counts.
+  const isFlat = packets.some((packet) => packet.content_schema === FLAT_PACKET_SCHEMA);
+  const freshSortLabels = isFlat
+    ? { zeroes: "lobby.packet_sort_fresh_zeroes_last_flat", desc: "lobby.packet_sort_fresh_flat", asc: "lobby.packet_sort_fresh_asc_flat" } as const
+    : { zeroes: "lobby.packet_sort_fresh_zeroes_last", desc: "lobby.packet_sort_fresh", asc: "lobby.packet_sort_fresh_asc" } as const;
   const inRange = (year: number | null, from: string, to: string): boolean =>
     (!filters[from] && !filters[to]) || (year !== null
       && (!filters[from] || year >= Number(filters[from]))
@@ -64,8 +71,14 @@ export function renderTournamentPackets(
       detail("lobby.packet_publication_year", packet.published_at?.slice(0, 4) || "—"),
       detail("lobby.packet_lead_author", packet.lead_author || "—"),
       detail("lobby.packet_authors", packet.authors?.join(", ") || "—"),
-      detail("lobby.packet_fresh", `${packet.fresh_play_unit_count} / ${packet.total_play_unit_count}`),
-    ),
+      // A flat 7o3x play unit is the whole packet: show the real question count
+      // and whole-packet freshness instead of the SI fresh/total theme counters.
+      ...(packet.content_schema === FLAT_PACKET_SCHEMA
+        ? [
+          detail("lobby.packet_questions", packet.question_count == null ? "—" : String(packet.question_count)),
+          detail("lobby.packet_fresh_flat", i18n.t(packet.whole_packet_fresh ? "lobby.packet_flat_fresh" : "lobby.packet_flat_read")),
+        ]
+        : [detail("lobby.packet_fresh", `${packet.fresh_play_unit_count} / ${packet.total_play_unit_count}`)])),
     element("p", { className: `lobby-packet-access ${packet.playable ? "is-playable" : "is-unplayable"}` },
       `${i18n.t("lobby.packet_playable")}: ${i18n.t(packet.playable ? "lobby.packet_yes" : "lobby.packet_no")}`),
     buttons);
@@ -157,9 +170,9 @@ export function renderTournamentPackets(
   });
   sort.append(
     element("option", { value: "default" }, i18n.t("lobby.packet_sort_default")),
-    element("option", { value: "fresh_zeroes_last", selected: true }, i18n.t("lobby.packet_sort_fresh_zeroes_last")),
-    element("option", { value: "fresh" }, i18n.t("lobby.packet_sort_fresh")),
-    element("option", { value: "fresh_asc" }, i18n.t("lobby.packet_sort_fresh_asc")),
+    element("option", { value: "fresh_zeroes_last", selected: true }, i18n.t(freshSortLabels.zeroes)),
+    element("option", { value: "fresh" }, i18n.t(freshSortLabels.desc)),
+    element("option", { value: "fresh_asc" }, i18n.t(freshSortLabels.asc)),
     element("option", { value: "name_asc" }, i18n.t("filters.name_asc")),
     element("option", { value: "name_desc" }, i18n.t("filters.name_desc")),
     element("option", { value: "year_asc" }, i18n.t("lobby.packet_sort_year_asc")),

@@ -16,6 +16,7 @@ from sitg_bot.bot.presenters.models import InlineButtonModel, InlineKeyboardMode
 from sitg_bot.bot.presenters.players import player_name
 from sitg_bot.bot.presenters.render import send_message_model
 from sitg_bot.bot.state import BotBackend, NavigationState
+from sitg_bot.domain.packet import FLAT_PACKET_SCHEMA
 
 router = Router(name=__name__)
 
@@ -113,19 +114,58 @@ def lobby_info_text(
     packets = lobby.get("selected_packets") or []
     lines.append(localization.text("lobby.info.packets", locale))
     if packets:
-        lines.extend(f"• {html.escape(str(packet.get('name', '')))}" for packet in packets)
+        for packet in packets:
+            name = html.escape(str(packet.get("name", "")))
+            if packet.get("content_schema") == FLAT_PACKET_SCHEMA:
+                # A flat play unit is the whole packet; show the real question
+                # count instead of the 0/1 unit counters. Freshness is exposure
+                # data the durable summary deliberately does not read.
+                count = packet.get("question_count")
+                questions = (
+                    localization.plural("lobby.info.packet_questions", locale, int(count))
+                    if count is not None else "—"
+                )
+                lines.append(localization.text(
+                    "lobby.info.packet_flat", locale, name=name, questions=questions,
+                ))
+            else:
+                lines.append(f"• {name}")
     else:
         lines.append("—")
     return "\n".join(lines)
 
 
+def _lobby_is_flat(lobby: dict) -> bool:
+    """Flat 7o3x lobbies own counter targets and no SI theme count."""
+    settings = lobby.get("settings") or {}
+    if "correct_target" in settings or "incorrect_target" in settings:
+        return True
+    return any(
+        packet.get("content_schema") == FLAT_PACKET_SCHEMA
+        for packet in lobby.get("packet_suggestions") or ()
+    )
+
+
 def automatic_packet_selection(lobby: dict) -> list[dict]:
     """Choose the smallest valid packet set for a lobby without selected packets.
 
-    Candidates must be playable for every member and have fresh content; packets
+    SI candidates must be playable for every member and have fresh content; packets
     with the least (but non-zero) fresh themes are preferred, and more packets are
     added until the lobby theme count requirement is satisfied.
+
+    A flat 7o3x lobby plays exactly one entire packet: the choice is a single
+    whole-packet-fresh candidate, never a sum of the 0/1 play-unit counts.
     """
+    suggestions = list(lobby.get("packet_suggestions") or ())
+    if _lobby_is_flat(lobby):
+        whole_fresh = [
+            packet for packet in suggestions
+            if packet.get("playable_for_all")
+            and packet.get("content_schema") == FLAT_PACKET_SCHEMA
+            and int(packet.get("fresh_play_unit_count") or 0) == 1
+            and int(packet.get("total_play_unit_count") or 0) == 1
+        ]
+        return whole_fresh[:1]
 
     theme_count = (lobby.get("settings") or {}).get("theme_count")
     try:
@@ -134,7 +174,7 @@ def automatic_packet_selection(lobby: dict) -> list[dict]:
         required = 8
     candidates = [
         packet
-        for packet in lobby.get("packet_suggestions") or ()
+        for packet in suggestions
         if packet.get("playable_for_all") and int(packet.get("fresh_play_unit_count") or 0) > 0
     ]
     candidates.sort(key=lambda packet: int(packet["fresh_play_unit_count"]))

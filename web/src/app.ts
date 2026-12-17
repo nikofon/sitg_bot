@@ -1107,7 +1107,11 @@ export class MiniAppShell {
               ...lobby.selected_packets.map((packet) => element(
                 "li",
                 {},
-                `${packet.name} · ${this.i18n.t("lobby.packet_fresh")}: ${packet.fresh_play_unit_count}/${packet.total_play_unit_count}`,
+                // A flat 7o3x play unit is the whole packet: never present its
+                // 0/1 unit counters as fresh/total theme counts.
+                packet.content_schema === FLAT_PACKET_SCHEMA
+                  ? `${packet.name} · ${this.i18n.t("lobby.packet_questions")}: ${packet.question_count ?? "—"} · ${this.i18n.t(packet.whole_packet_fresh ? "lobby.packet_flat_fresh" : "lobby.packet_flat_read")}`
+                  : `${packet.name} · ${this.i18n.t("lobby.packet_fresh")}: ${packet.fresh_play_unit_count}/${packet.total_play_unit_count}`,
               )),
             )
           : element("p", { className: "resource-summary" }, this.i18n.t("lobby.packet_none")),
@@ -1144,6 +1148,9 @@ export class MiniAppShell {
           this.i18n.t("ongoing.status"),
           game.status === "active" ? `${game.status} · ${game.phase}` : game.status,
         ),
+        game.ruleset
+          ? this.detail(this.i18n.t("ongoing.ruleset"), `${game.ruleset.key} v${game.ruleset.version}`)
+          : null,
         element("h3", {}, this.i18n.t("ongoing.participants")),
         element(
           "ul",
@@ -2503,6 +2510,37 @@ export class MiniAppShell {
     const addRequirement = element("button", { type: "button", className: "secondary-button" }, this.i18n.t("manager_settings.requirement_add"));
     addRequirement.addEventListener("click", () => appendRequirement());
 
+    // Server-provided type→compatible-rulesets map keeps 7o3x unavailable with
+    // Classic (and any future incompatibility) without hardcoding modes here.
+    const rulesetCompatibility = new Map(
+      (resource.type_ruleset_options ?? []).map((entry) => [entry.key, entry.rulesets]),
+    );
+    const typeSelect = element(
+      "select",
+      { name: "type_key", disabled: !canChangeCompetition },
+      ...resource.type_options.map((option) => element("option", { value: option, selected: option === item.type_key }, option)),
+    );
+    const rulesetSelect = element("select", { name: "game_ruleset_key", disabled: !canChangeCompetition });
+    const rulesetChangeNote = element(
+      "p",
+      { className: "field-help", hidden: true },
+      this.i18n.t("manager_settings.ruleset_change_note"),
+    );
+    const syncRulesetNote = (): void => {
+      rulesetChangeNote.hidden = rulesetSelect.value === item.ruleset_key;
+    };
+    const fillRulesetOptions = (typeKey: string, preferred: string): void => {
+      const allowed = rulesetCompatibility.get(typeKey) ?? resource.ruleset_options;
+      const current = allowed.includes(preferred) ? preferred
+        : allowed.includes(item.ruleset_key) ? item.ruleset_key : allowed[0] ?? "";
+      rulesetSelect.replaceChildren(...allowed.map((option) =>
+        element("option", { value: option, selected: option === current }, option)));
+      syncRulesetNote();
+    };
+    fillRulesetOptions(item.type_key, item.ruleset_key);
+    typeSelect.addEventListener("change", () => fillRulesetOptions(typeSelect.value, rulesetSelect.value));
+    rulesetSelect.addEventListener("change", syncRulesetNote);
+
     form.append(
       saveReminder(this.i18n),
       this.managerNavigationButton(route, "management"),
@@ -2529,8 +2567,9 @@ export class MiniAppShell {
       ),
       group(
         "manager_settings.competition",
-        select("tournament.type", "type_key", resource.type_options, item.type_key, !canChangeCompetition),
-        select("tournament.ruleset", "game_ruleset_key", resource.ruleset_options, item.ruleset_key, !canChangeCompetition),
+        element("label", {}, this.i18n.t("tournament.type"), typeSelect),
+        element("label", {}, this.i18n.t("tournament.ruleset"), rulesetSelect),
+        rulesetChangeNote,
         !canChangeCompetition
           ? element("p", { className: "field-help" }, this.i18n.t("manager_settings.competition_locked"))
           : element("p", { className: "field-help" }, this.i18n.t("manager_settings.competition_editable")),
@@ -2796,7 +2835,10 @@ export class MiniAppShell {
           this.i18n.t("setting.theme_count.use_max"),
         ));
       }
-      if (prefix === "setting" && MESSAGE_FLOW_SETTINGS.has(descriptor.name)) {
+      if (prefix === "setting" && MESSAGE_FLOW_SETTINGS.has(descriptor.name)
+        && !descriptor.description_key.startsWith("ruleset.7o3x.")) {
+        // The message-flow preview replays the SI theme-based flow; flat 7o3x
+        // descriptors keep their typed editors without the irrelevant preview.
         const demo = createSettingDemo(descriptor.name, readSettings, this.i18n);
         demos.set(descriptor.name, demo);
         control.addEventListener("input", () => demo.restart());
@@ -2833,6 +2875,7 @@ export class MiniAppShell {
     const remaining = (): ManagerSettingDescriptor[] =>
       descriptors.filter((item) => !used.has(item.name));
     const playerItems = pick(["minimum_players", "maximum_players"]);
+    const targetItems = pick(["correct_target", "incorrect_target"]);
     const themeItems = pick(["theme_count"]);
     const questionValueItems = pick(["question_values", "minus_multiplier"]);
     const appearanceItems = pick([
@@ -2843,6 +2886,7 @@ export class MiniAppShell {
     for (const item of timingItems) used.add(item.name);
     const categories: Array<[MessageKey, ManagerSettingDescriptor[]]> = [
       ["settings.category.players", playerItems],
+      ["settings.category.targets", targetItems],
       ["settings.category.themes", themeItems],
       ["settings.category.question_values", questionValueItems],
       ["settings.category.question_appearance", appearanceItems],
@@ -3186,6 +3230,13 @@ export class MiniAppShell {
       const raw = value(name);
       return raw ? new Date(raw).toISOString() : null;
     };
+    // Gameplay parameters and mutability grants are ruleset-scoped. When the
+    // pinned ruleset changes, the rendered descriptors belong to the previous
+    // ruleset, so submitting them would be rejected by strict server validation.
+    // Send empty values instead: the backend applies the new ruleset's defaults
+    // and returns its descriptors, which the re-rendered screen then shows.
+    const selectedRuleset = value("game_ruleset_key") || resource.tournament.ruleset_key;
+    const rulesetChanged = selectedRuleset !== resource.tournament.ruleset_key;
     try {
       const response = await this.api.request<TournamentManagerSettingsResource>(
         `/api/miniapp/manager/tournaments/${encodeURIComponent(route.params.launch_ref ?? "")}/settings`,
@@ -3199,7 +3250,7 @@ export class MiniAppShell {
             organizer_contacts: value("organizer_contacts"),
             channel: value("channel"),
             type_key: value("type_key") || resource.tournament.type_key,
-            game_ruleset_key: value("game_ruleset_key") || resource.tournament.ruleset_key,
+            game_ruleset_key: selectedRuleset,
             visibility: value("visibility"),
             language: value("language"),
             payment_type: value("payment_type"),
@@ -3212,8 +3263,8 @@ export class MiniAppShell {
             planned_ends_at: timestamp("planned_ends_at"),
             author_ids: data.getAll("author_ids").map(String),
             author_names: [],
-            default_parameters: this.descriptorValues(form, settingDescriptors, "setting"),
-            player_mutable_parameters: data.getAll("player_mutable_parameters").map(String),
+            default_parameters: rulesetChanged ? {} : this.descriptorValues(form, settingDescriptors, "setting"),
+            player_mutable_parameters: rulesetChanged ? [] : data.getAll("player_mutable_parameters").map(String),
             policies: this.descriptorValues(form, policyDescriptors, "policy"),
             registration_requirements: Array.from(form.querySelectorAll<HTMLElement>("[data-requirement]")).map((row) => ({
               kind: row.querySelector<HTMLSelectElement>('select[name="requirement_kind"]')!.value,

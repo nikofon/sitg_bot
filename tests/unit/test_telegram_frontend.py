@@ -1442,15 +1442,27 @@ async def test_back_from_token_commentary_cancels_workflow_and_restores_menu() -
     assert "Manager" in message.answer.await_args.args[0]
 
 
+# Server-provided creation descriptors: Ladder accepts si and 7o3x, Classic only si.
+_CREATION_OPTIONS = (
+    {"key": "ladder", "name": "Ladder", "rulesets": ["si", "7o3x"]},
+    {"key": "classic", "name": "Classic", "rulesets": ["si"]},
+)
+
+
 async def test_back_in_creation_wizard_returns_to_previous_step() -> None:
     state = SimpleNamespace(
-        get_data=AsyncMock(return_value={"game_ruleset_key": "si"}),
-        set_state=AsyncMock(),
+        get_data=AsyncMock(return_value={"game_ruleset_key": "si", "type_key": "ladder"}),
+        set_state=AsyncMock(), update_data=AsyncMock(),
     )
     message = SimpleNamespace(text="Back", answer=AsyncMock())
+    backend = SimpleNamespace(
+        tournament_creation_options=AsyncMock(return_value=_CREATION_OPTIONS),
+    )
 
     await handle_tournament_visibility(
         message,  # type: ignore[arg-type]
+        backend=backend,  # type: ignore[arg-type]
+        telegram_update_claim=SimpleNamespace(),  # type: ignore[arg-type]
         localization=LocalizationService(),
         locale="en",
         state=state,  # type: ignore[arg-type]
@@ -1468,14 +1480,64 @@ async def test_creation_type_skips_dates_and_back_returns_to_type(value: str) ->
     )
     message = SimpleNamespace(text=value, answer=AsyncMock())
     localization = LocalizationService()
-    await handle_tournament_type(message, localization, "en", state)
-    state.update_data.assert_awaited_once_with(
+    backend = SimpleNamespace(
+        tournament_creation_options=AsyncMock(return_value=_CREATION_OPTIONS),
+    )
+    claim = SimpleNamespace()
+    await handle_tournament_type(message, backend, claim, localization, "en", state)
+    state.update_data.assert_any_await(
         type_key="ladder" if value == "Ladder" else "classic"
     )
     state.set_state.assert_awaited_once_with(TournamentCreationState.entering_ruleset)
     message.text = "Back"
-    await handle_tournament_ruleset(message, localization, "en", state)
+    await handle_tournament_ruleset(message, backend, claim, localization, "en", state)
     state.set_state.assert_awaited_with(TournamentCreationState.entering_type)
+
+
+async def test_creation_ruleset_step_offers_server_choices_and_rejects_incompatible() -> None:
+    """The wizard renders server-provided rulesets and keeps 7o3x out of Classic."""
+    localization = LocalizationService()
+    backend = SimpleNamespace(
+        tournament_creation_options=AsyncMock(return_value=_CREATION_OPTIONS),
+    )
+    claim = SimpleNamespace()
+
+    # Ladder offers both si and 7o3x from the server projection.
+    ladder_state = SimpleNamespace(
+        get_data=AsyncMock(return_value={"type_key": "ladder"}),
+        set_state=AsyncMock(), update_data=AsyncMock(),
+    )
+    ladder_prompt = SimpleNamespace(text="Ladder", answer=AsyncMock())
+    await handle_tournament_type(ladder_prompt, backend, claim, localization, "en", ladder_state)
+    keyboard = ladder_prompt.answer.await_args.args[0]
+    offered = ladder_prompt.answer.await_args.kwargs["reply_markup"].keyboard
+    labels = {button.text for row in offered for button in row}
+    assert {"si", "7o3x"} <= labels
+    assert "ruleset" in keyboard.lower()
+
+    # 7o3x is accepted for a Ladder tournament.
+    accept_state = SimpleNamespace(
+        get_data=AsyncMock(return_value={"type_key": "ladder"}),
+        set_state=AsyncMock(), update_data=AsyncMock(),
+    )
+    accept_message = SimpleNamespace(text="7o3x", answer=AsyncMock())
+    await handle_tournament_ruleset(
+        accept_message, backend, claim, localization, "en", accept_state,
+    )
+    accept_state.update_data.assert_any_await(game_ruleset_key="7o3x")
+    accept_state.set_state.assert_awaited_once_with(TournamentCreationState.entering_visibility)
+
+    # 7o3x is rejected for a Classic tournament (only si is offered).
+    classic_state = SimpleNamespace(
+        get_data=AsyncMock(return_value={"type_key": "classic"}),
+        set_state=AsyncMock(), update_data=AsyncMock(),
+    )
+    classic_message = SimpleNamespace(text="7o3x", answer=AsyncMock())
+    await handle_tournament_ruleset(
+        classic_message, backend, claim, localization, "en", classic_state,
+    )
+    classic_state.set_state.assert_not_awaited()
+    assert "ruleset" in classic_message.answer.await_args.args[0].lower()
 
 
 @pytest.mark.parametrize("locale", ["en", "ru"])
