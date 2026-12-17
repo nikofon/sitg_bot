@@ -23,6 +23,7 @@ from sitg_bot.domain.game_rulesets import (
 )
 from sitg_bot.domain.game_settings import MAX_THEME_COUNT
 from sitg_bot.domain.rating import DEFAULT_CONFIDENCE_MODEL_KEY, confidence_model
+from sitg_bot.services.author_exposure import lock_author_exposure
 from sitg_bot.services.classic import ClassicService, is_chair
 from sitg_bot.services.concurrency import StaleWriteError
 from sitg_bot.services.packet_catalogue import background_packet_batch, matches_packet
@@ -47,7 +48,6 @@ from sitg_bot.storage.models import (
     GameParticipantRecord,
     GameRecord,
     GameRulesetVersionRecord,
-    GameThemeRecord,
     LogicalPacketRecord,
     PacketVersionRecord,
     PlayerBlacklistRecord,
@@ -58,7 +58,6 @@ from sitg_bot.storage.models import (
     PregameLobbyMemberRecord,
     PregameLobbyPacketRecord,
     PregameLobbyRecord,
-    QuestionRoundRecord,
     RulesetRatingRecord,
     TournamentManagerRecord,
     TournamentMembershipRecord,
@@ -1904,7 +1903,8 @@ class InvitationMatchmakingService:
             for candidate, version, authors in candidates:
                 available = available_by_version[version.id]
                 total = await self._packet_play_unit_count(session, version.id, context)
-                raw_settings = dict(lobby.settings)
+                raw_settings = {key: value for key, value in lobby.settings.items()
+                                if key != "is_private"}
                 if raw_settings.get("theme_count") == MAX_THEME_COUNT:
                     raw_settings["theme_count"] = max(1, total)
                 settings = ruleset.parameters(raw_settings)
@@ -1986,6 +1986,7 @@ class InvitationMatchmakingService:
         self, lobby_id: UUID, telegram_user_id: int, *, expected_version: int | None = None
     ) -> LobbyStartResult:
         async with self.database.transaction() as session:
+            await lock_author_exposure(session)
             lobby = await self._locked_lobby(session, lobby_id)
             self._require_version(lobby, expected_version)
             await self._require_open(session, lobby)
@@ -2116,6 +2117,8 @@ class InvitationMatchmakingService:
                                 packet_version_id=play_unit.packet_version_id,
                                 claim_namespace=claim.namespace,
                                 claim_id=claim.identity,
+                                state="burnt" if ruleset.key == "7o3x" else "reserved",
+                                burnt_at=now if ruleset.key == "7o3x" else None,
                             )
                         )
                 member.active = False
@@ -2132,7 +2135,7 @@ class InvitationMatchmakingService:
                     observer.player_id
                 ]:
                     live_claim = await session.scalar(
-                        select(PlayerExposureClaimRecord.id).where(
+                        select(PlayerExposureClaimRecord).where(
                             PlayerExposureClaimRecord.player_id == observer.player_id,
                             PlayerExposureClaimRecord.claim_namespace == namespace,
                             PlayerExposureClaimRecord.claim_id == claim_id,
@@ -2147,28 +2150,15 @@ class InvitationMatchmakingService:
                                 packet_version_id=packet_version_id,
                                 claim_namespace=namespace,
                                 claim_id=claim_id,
+                                state="burnt" if ruleset.key == "7o3x" else "reserved",
+                                burnt_at=now if ruleset.key == "7o3x" else None,
                             )
                         )
+                    elif ruleset.key == "7o3x" and live_claim.state == "reserved":
+                        live_claim.state = "burnt"
+                        live_claim.burnt_at = now
                 observer.active = False
-            sequence = 0
-            for game_theme_position, play_unit in enumerate(plan.play_units, 1):
-                session.add(
-                    GameThemeRecord(
-                        game_id=game.id,
-                        theme_revision_id=play_unit.revision_id,
-                        source_packet_version_id=play_unit.packet_version_id,
-                        position=game_theme_position,
-                    )
-                )
-                for question_revision_id in play_unit.question_revision_ids:
-                    sequence += 1
-                    session.add(
-                        QuestionRoundRecord(
-                            game_id=game.id,
-                            question_revision_id=question_revision_id,
-                            sequence=sequence,
-                        )
-                    )
+            await PersistentGameService._materialize_plan(session, game, plan)
             await PersistentGameService._event(
                 session,
                 game.id,
@@ -2577,7 +2567,7 @@ class InvitationMatchmakingService:
         ruleset: GameRuleset,
     ) -> RulesetParameters:
         """Build ruleset parameters, resolving the maximum-themes sentinel."""
-        raw = dict(lobby.settings)
+        raw = {key: value for key, value in lobby.settings.items() if key != "is_private"}
         if raw.get("theme_count") == MAX_THEME_COUNT:
             total = sum([
                 await self._packet_play_unit_count(session, item.packet_version_id, context)

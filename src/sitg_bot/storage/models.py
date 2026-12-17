@@ -1402,6 +1402,14 @@ class GameParticipantRecord(Base, TimestampMixin):
     abandoned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reconnected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     score: Mapped[Any] = mapped_column(Numeric(24, 8), nullable=False, default=0)
+    correct_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    incorrect_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    outcome: Mapped[str | None] = mapped_column(String(8))
+    winning_order: Mapped[int | None] = mapped_column(Integer)
     final_place: Mapped[Any | None] = mapped_column(Numeric(8, 4))
     __table_args__ = (
         UniqueConstraint("game_id", "player_id"),
@@ -1411,6 +1419,9 @@ class GameParticipantRecord(Base, TimestampMixin):
         CheckConstraint("rating_sequence >= 1"),
         CheckConstraint("global_game_sequence >= 1"),
         CheckConstraint("seat BETWEEN 1 AND 12"),
+        CheckConstraint("correct_count >= 0 AND incorrect_count >= 0"),
+        CheckConstraint("outcome IS NULL OR outcome IN ('won', 'lost')"),
+        CheckConstraint("(outcome = 'won') = (winning_order IS NOT NULL)"),
         Index(
             "uq_active_game_per_player",
             "player_id",
@@ -1864,6 +1875,10 @@ class GameResultRecord(Base, TimestampMixin):
     )
     place: Mapped[Any] = mapped_column(Numeric(8, 4), nullable=False)
     score: Mapped[Any] = mapped_column(Numeric(24, 8), nullable=False)
+    correct_count: Mapped[int | None] = mapped_column(Integer)
+    incorrect_count: Mapped[int | None] = mapped_column(Integer)
+    outcome: Mapped[str | None] = mapped_column(String(8))
+    winning_order: Mapped[int | None] = mapped_column(Integer)
     settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (CheckConstraint("place >= 1"),)
@@ -1878,6 +1893,10 @@ class QuestionRoundRecord(Base):
         ForeignKey("question_revisions.id"), nullable=False
     )
     sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_packet_version_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("packet_versions.id")
+    )
+    source_position: Mapped[int | None] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -1921,6 +1940,10 @@ class AnswerAttemptRecord(Base, TimestampMixin):
     timed_out: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     original_correct: Mapped[bool] = mapped_column(Boolean, nullable=False)
     final_correct: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    neutralized: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    answer_event_sequence: Mapped[int | None] = mapped_column(Integer)
     judged_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -2000,6 +2023,12 @@ class ScoreLedgerRecord(Base):
     appeal_id: Mapped[UUID | None] = mapped_column(ForeignKey("appeals.id"), index=True)
     delta: Mapped[Any] = mapped_column(Numeric(24, 8), nullable=False)
     reason: Mapped[str] = mapped_column(String(40), nullable=False)
+    correct_delta: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    incorrect_delta: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     correction_of_id: Mapped[int | None] = mapped_column(ForeignKey("score_ledger.id"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

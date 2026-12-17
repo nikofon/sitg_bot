@@ -1,4 +1,4 @@
-"""7o3x v1 foundation. Not registered until content storage and execution support it."""
+"""Dormant 7o3x v1 contracts; activation awaits combined creation/delivery integration."""
 
 from __future__ import annotations
 
@@ -44,8 +44,8 @@ class AnswerCounts:
         won = self.correct >= settings.correct_target
         lost = self.incorrect >= settings.incorrect_target
         if won and lost:
-            # Impossible in ordinary play; do not invent appeal terminal precedence.
-            raise ValueError("Both targets reached; appeal terminal policy is required")
+            # Totals alone cannot determine chronology; execution uses recalculate_answers.
+            raise ValueError("Both targets reached; chronological answer facts are required")
         return "won" if won else "lost" if lost else None
 
     def to_dict(self) -> dict[str, int]:
@@ -63,6 +63,50 @@ def ranking_key(counts: AnswerCounts, *, won_at: int | None = None) -> tuple[int
             raise ValueError("Winning event order must be a positive integer")
         return (1, -won_at)
     return (0, counts.correct, -counts.incorrect)
+
+
+@dataclass(frozen=True, slots=True)
+class EffectiveAnswer:
+    """An original answer event with its current judgment; None is neutralized."""
+
+    order: int
+    correct: bool | None
+
+
+@dataclass(frozen=True, slots=True)
+class CounterResult:
+    counts: AnswerCounts
+    outcome: Literal["won", "lost"] | None
+    winning_order: int | None
+
+
+def recalculate_answers(
+    answers: Sequence[EffectiveAnswer], settings: SevenOThreeXSettings,
+) -> CounterResult:
+    """Reduce corrected chronological facts without replay or hypothetical answers.
+
+    The first effective threshold crossing determines terminal status. All subsequent
+    actual facts remain counted, even if a correction moved the crossing earlier.
+    Thus a corrected history with both totals at target has an unambiguous outcome.
+    """
+    counts = AnswerCounts()
+    outcome = None
+    winning_order = None
+    previous_order = 0
+    for answer in answers:
+        if (isinstance(answer.order, bool) or not isinstance(answer.order, int)
+                or answer.order <= previous_order):
+            raise ValueError("Answer events must have increasing positive orders")
+        previous_order = answer.order
+        if answer.correct is None:
+            continue
+        counts = counts.add_answer(answer.correct)
+        if outcome is None:
+            if counts.correct >= settings.correct_target:
+                outcome, winning_order = "won", answer.order
+            elif counts.incorrect >= settings.incorrect_target:
+                outcome = "lost"
+    return CounterResult(counts, outcome, winning_order)
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,8 +169,8 @@ def packet_play_unit(
 class SevenOThreeXRuleset:
     """Parameter, content and assignment contract; deliberately absent from DEFAULT_RULESETS.
 
-    The existing GameRuleset execution protocol takes scalar SI scores/values. Execution
-    integration must accommodate AnswerCounts and a persisted winning event before activation.
+    The persistent host uses the counter reduction/ranking contract above instead of SI's
+    scalar score/value methods. Only Ladder is supported by tournament compatibility checks.
     """
 
     key: str = "7o3x"

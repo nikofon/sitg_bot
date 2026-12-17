@@ -61,7 +61,7 @@ def _privacy_settings_service():
     )
     session = SimpleNamespace(
         get=AsyncMock(return_value=SimpleNamespace(player_mutable_parameters=["theme_count"])),
-        flush=AsyncMock(),
+        flush=AsyncMock(), execute=AsyncMock(),
     )
 
     @asynccontextmanager

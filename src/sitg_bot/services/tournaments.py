@@ -104,6 +104,8 @@ def tournament_parameters(
     A ``max`` theme count is kept as the raw sentinel here; every caller that
     builds ruleset parameters substitutes the ruleset maximum for it.
     """
+    if ruleset_key == "7o3x" and type_key != "ladder":
+        raise ValueError("7o3x supports Ladder tournaments only")
     parameters = dict(parameters or {})
     mutable = frozenset(mutable)
     if type_key == "classic" and ruleset_key == "si":

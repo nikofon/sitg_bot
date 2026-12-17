@@ -17,11 +17,13 @@ from sitg_bot.domain.packet import (
 )
 from sitg_bot.domain.seven_o_three_x import (
     AnswerCounts,
+    EffectiveAnswer,
     QuestionIdentity,
     SevenOThreeXRuleset,
     fresh_packet_unit,
     packet_play_unit,
     ranking_key,
+    recalculate_answers,
 )
 from sitg_bot.domain.seven_o_three_x_settings import SevenOThreeXSettings
 from sitg_bot.packet_import import flat_packet_from_data, packet_from_data, packet_to_json
@@ -303,7 +305,7 @@ def test_counters_and_terminal_thresholds_have_no_point_values():
     assert AnswerCounts(6, 2).terminal_status(settings) is None
     assert AnswerCounts(7, 2).terminal_status(settings) == "won"
     assert AnswerCounts(6, 3).terminal_status(settings) == "lost"
-    with pytest.raises(ValueError, match="appeal terminal policy"):
+    with pytest.raises(ValueError, match="chronological answer facts"):
         AnswerCounts(7, 3).terminal_status(settings)
     with pytest.raises(ValueError):
         AnswerCounts(-1)
@@ -322,6 +324,32 @@ def test_ranking_winners_by_event_order_others_by_correct_then_mistakes_with_exa
     assert ranking_key(AnswerCounts(5, 1)) == fifth
     with pytest.raises(ValueError):
         ranking_key(AnswerCounts(7), won_at=0)
+
+
+@pytest.mark.parametrize("judgments,expected_outcome,expected_order", [
+    ([True, False, True, False], "won", 30),
+    ([False, True, False, True], "lost", None),
+    ([None, False, True, False], "lost", None),
+    ([True, None, True, False], "won", 30),
+    ([True, None, None, False], None, None),
+])
+def test_corrected_chronological_facts_determine_first_crossing_without_replay(
+    judgments, expected_outcome, expected_order,
+):
+    settings = SevenOThreeXSettings(correct_target=2, incorrect_target=2)
+    facts = [EffectiveAnswer(i * 10, judgment) for i, judgment in enumerate(judgments, 1)]
+    result = recalculate_answers(facts, settings)
+    assert result.counts.correct == sum(value is True for value in judgments)
+    assert result.counts.incorrect == sum(value is False for value in judgments)
+    assert result.outcome == expected_outcome
+    assert result.winning_order == expected_order
+    assert recalculate_answers(facts, settings) == result
+
+
+def test_counter_recalculation_requires_reproducible_increasing_event_order():
+    for orders in ([0], [10, 10], [10, 1], [True], [1.5], ["1"]):
+        with pytest.raises(ValueError, match="increasing positive orders"):
+            recalculate_answers([EffectiveAnswer(i, True) for i in orders], SevenOThreeXSettings())
 
 
 def test_answer_matching_is_shared_including_rejections_and_optional_parts():

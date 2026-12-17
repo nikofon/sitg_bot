@@ -49,8 +49,9 @@ constraints. Migration procedure belongs in the operations guide.
   adopted packet versions, and the exact content revisions selected for play.
 - Changes to tournament policy, ruleset registration, packet assignments, or published
   content do not alter an assigned game.
-- Lobby start repeats validation and creates the game, participants, content provenance,
-  and exposure reservations in one transaction.
+- Both authoritative start paths repeat validation and create the game, participants, ordered
+  question provenance and canonical exposure claims in one transaction. A ruleset may burn at
+  successful assignment rather than at later content delivery; failed transactions burn nothing.
 
 ## Tester identities
 
@@ -103,7 +104,9 @@ The SI mapping and its disclosure boundary are defined in
   and receive no gameplay actions or rating changes. They retain zero scores in game results.
 - Lobby observers do not count toward player capacity, readiness, content selection, or
   hybrid matchmaking. Game observers are stored separately from participants and never
-  enter score, result, rating, appeal electorate, buzz, or answer state.
+  enter score, result, rating, appeal electorate, buzz, or answer state. A ruleset-terminal
+  competitor remains a participant, not an ordinary observer: connection, audience, result,
+  rating and appeal rights remain independent of eligibility for new answers.
 - Joining or reconnecting to a game as a participant ends every other active observation
   for that player. Observer-created reservations that have not crossed disclosure are
   released; burnt claims remain burnt. A joined active participant cannot start observing
@@ -113,12 +116,13 @@ The SI mapping and its disclosure boundary are defined in
 - Game assignment starts a fixed five-minute first-player join deadline. The first join
   replaces it with a fixed five-minute deadline for every remaining assigned player. If the
   applicable deadline expires, the game becomes `failed_to_start`, all participants and
-  observers become inactive, all reservations are released, no content is burnt, and no
-  rating result is produced.
+  observers become inactive and all still-reserved claims are released. Existing burns remain
+  permanent, including a ruleset's successful-assignment burns. No rating result is produced.
 - Player abandonment before protected content is disclosed cancels the game and releases
   its reservations. No result or rating change is produced.
-- Player abandonment after disclosure deactivates only that participant. The game continues,
-  and already burnt claims remain burnt.
+- Abandonment while the assigned game still awaits joins cancels it without rating and preserves
+  any already-burnt claims. After join/countdown activation and disclosure, abandonment deactivates
+  only that participant. The game continues, and already burnt claims remain burnt.
 - An abandoned participant may reconnect while the game remains active unless assignment to
   a later game has forfeited reconnection. This ordering uses the player's global game
   sequence rather than timestamps.

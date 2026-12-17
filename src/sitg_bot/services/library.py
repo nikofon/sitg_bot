@@ -249,7 +249,9 @@ class PacketLibraryService:
             AnswerAttemptRecord.round_id,
             func.count().label("attempts"),
             func.count().filter(AnswerAttemptRecord.final_correct).label("correct"),
-        ).join(rounds, rounds.c.id == AnswerAttemptRecord.round_id).group_by(
+        ).join(rounds, rounds.c.id == AnswerAttemptRecord.round_id).where(
+            AnswerAttemptRecord.neutralized.is_(False),
+        ).group_by(
             AnswerAttemptRecord.round_id,
         ).subquery()
         rows = (await session.execute(select(

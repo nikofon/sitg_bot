@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
+from datetime import timedelta
 from typing import Any
 
 from sitg_bot.domain.game_settings import GameSettings
@@ -33,6 +34,34 @@ class SevenOThreeXSettings:
                 raise ValueError(f"{name} must be a positive integer")
         # Reuse the host's validation and technical limits without exposing SI settings.
         GameSettings(**self.shared_parameters())
+
+    @property
+    def ready_delta(self) -> timedelta:
+        return timedelta(seconds=self.ready_delay)
+
+    @property
+    def message_delta(self) -> timedelta:
+        return timedelta(seconds=self.message_delay)
+
+    @property
+    def token_delta(self) -> timedelta:
+        return timedelta(seconds=self.question_token_delay)
+
+    @property
+    def buzz_timer_countdown_delta(self) -> timedelta:
+        return timedelta(seconds=self.buzz_timer_countdown_delay)
+
+    @property
+    def buzz_delta(self) -> timedelta:
+        return timedelta(seconds=self.buzz_timeout)
+
+    @property
+    def answer_delta(self) -> timedelta:
+        return timedelta(seconds=self.answer_timeout)
+
+    @property
+    def between_questions_delta(self) -> timedelta:
+        return timedelta(seconds=self.between_questions_delay)
 
     def shared_parameters(self) -> dict[str, Any]:
         return {key: value for key, value in self.to_dict().items()
