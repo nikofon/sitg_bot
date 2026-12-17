@@ -63,9 +63,13 @@ Run `alembic upgrade head` against the server database before restarting after a
 Revision `0025_register_7o3x_descriptors` registers the active descriptors for the flat
 ruleset: `game_ruleset_versions` (`7o3x`, version 1, display name exactly `7o3x`) and
 `tournament_type_versions` (`ladder`, version 2, `compatible_rulesets: ["si", "7o3x"]`).
-Classic stays SI-only and no pinned descriptor row is rewritten; the revision must ship
-together with the registry composition in `registries.py`. Downgrading retires the
-registered rows, or removes them while unpinned.
+Classic stays SI-only. The revision owns exactly these two canonical rows (deterministic
+ids plus the full expected contract): absent rows are inserted, exactly matching rows make
+re-runs idempotent and reactivate a legitimately retired canonical row, and any non-owned
+or divergent row at the same (key, version) refuses the upgrade atomically rather than
+being normalized. Downgrade deletes only unpinned positively identified canonical rows,
+retires pinned ones, and never touches other rows. The revision must ship together with
+the registry composition in `registries.py`.
 Revision `0023_flat_packet_content` adds `packet_versions.content_schema` (non-null, legacy
 server default `si.packet.v1`) and ordered `flat_packet_questions` placements referencing
 existing question revisions. It changes no SI placements, game snapshots or ruleset seeds,

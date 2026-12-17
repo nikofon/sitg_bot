@@ -3,17 +3,27 @@
 Ships together with the registry composition in ``sitg_bot.registries`` so no
 consumer can meet a selectable descriptor without the matching runtime.
 
-Frozen descriptor history stays append-only: rows pinned by tournaments keep their
-identity (id) and their pinned rules, and creation/setup paths select the latest
-active version per key, so existing tournaments are unaffected. Besides the plain
-INSERT path for production databases, the revision recognizes one exact shape: an
-inactive placeholder row for the same (key, version) pre-created by 7o3x test
-fixtures before activation (``game_ruleset_versions`` named ``Test only``, or a
-``ladder`` v2 type version already declaring ``["si", "7o3x"]``). Such a row is
-normalized in place to the production descriptor and activated, preserving its id
-and every pinned reference. Anything else pre-existing is left untouched, and the
-revision never rewrites SI, Classic, or differently-shaped rows.
+Ownership model: this revision owns exactly two canonical descriptor rows,
+identified by their deterministic ids AND their full expected contract (key,
+version, display name, schemas/rules). Frozen descriptor history stays
+append-only otherwise:
+
+- an absent row is inserted with the canonical id and contract;
+- a row that already matches the canonical id and contract is accepted as-is,
+  which makes re-running the upgrade idempotent and reactivates a legitimately
+  retired (inactive) canonical row;
+- any other pre-existing row at the same (key, version) — a different id, or
+  the canonical id with a divergent contract — is NOT this revision's property.
+  The upgrade refuses with a clear error and rolls back, registering nothing
+  partially; resolve the collision deliberately before migrating.
+
+Downgrade only ever touches positively identified canonical rows carrying the
+expected contract: it deletes them while unpinned and retires them (never
+rewrites or deletes) while tournaments pin them. Rows this revision does not
+own are left exactly as they are.
 """
+
+import json
 
 import sqlalchemy as sa
 from alembic import op
@@ -26,125 +36,167 @@ depends_on = None
 RULESET_ID = "20000000-0000-0000-0000-000000000002"
 LADDER_V2_ID = "10000000-0000-0000-0000-000000000003"
 
+RULESET_NAME = "7o3x"
+LADDER_NAME = "Ladder"
+
 # Mirrors SevenOThreeXSettings fields and SevenOThreeXRuleset.parameter_definitions
 # value types; the registry stays the runtime authority, this row is the pinned
 # descriptor identity and documentation.
-PARAMETER_SCHEMA = (
-    '{"correct_target": "integer", "incorrect_target": "integer", '
-    '"ready_delay": "number", "message_delay": "number", '
-    '"question_token_delay": "number", "question_token_target_chars": "integer", '
-    '"question_fully_read_indication": "boolean", '
-    '"buzz_timer_countdown_delay": "number", "buzz_timeout": "number", '
-    '"answer_timeout": "number", "between_questions_delay": "number", '
-    '"pausing_allowed": "boolean", "minimum_players": "integer", '
-    '"maximum_players": "integer"}'
-)
-CONTENT_SCHEMA = (
-    '{"play_unit": "7o3x_packet", "exposure_claims": ["question"], '
-    '"progression": "buzz_and_answer", "content_schema": "7o3x.packet.v1"}'
-)
-LADDER_V2_RULES = (
-    '{"compatible_rulesets": ["si", "7o3x"], "minimum_players": 1, '
-    '"maximum_players": 12, "open_ended": true, "rated": true, '
-    '"supports_hybrid_matchmaking": true}'
-)
+PARAMETER_SCHEMA = {
+    "correct_target": "integer",
+    "incorrect_target": "integer",
+    "ready_delay": "number",
+    "message_delay": "number",
+    "question_token_delay": "number",
+    "question_token_target_chars": "integer",
+    "question_fully_read_indication": "boolean",
+    "buzz_timer_countdown_delay": "number",
+    "buzz_timeout": "number",
+    "answer_timeout": "number",
+    "between_questions_delay": "number",
+    "pausing_allowed": "boolean",
+    "minimum_players": "integer",
+    "maximum_players": "integer",
+}
+CONTENT_SCHEMA = {
+    "play_unit": "7o3x_packet",
+    "exposure_claims": ["question"],
+    "progression": "buzz_and_answer",
+    "content_schema": "7o3x.packet.v1",
+}
+LADDER_V2_RULES = {
+    "compatible_rulesets": ["si", "7o3x"],
+    "minimum_players": 1,
+    "maximum_players": 12,
+    "open_ended": True,
+    "rated": True,
+    "supports_hybrid_matchmaking": True,
+}
+
+
+def _fetch_ruleset(bind):
+    return bind.execute(
+        sa.text(
+            "SELECT id, name, active, parameter_schema, content_schema"
+            " FROM game_ruleset_versions WHERE key = '7o3x' AND version = 1"
+        )
+    ).first()
+
+
+def _ruleset_matches_canonical(row) -> bool:
+    return (
+        str(row.id) == RULESET_ID
+        and row.name == RULESET_NAME
+        and row.parameter_schema == PARAMETER_SCHEMA
+        and row.content_schema == CONTENT_SCHEMA
+    )
+
+
+def _fetch_ladder(bind):
+    return bind.execute(
+        sa.text(
+            "SELECT id, name, active, rules FROM tournament_type_versions"
+            " WHERE key = 'ladder' AND version = 2"
+        )
+    ).first()
+
+
+def _ladder_matches_canonical(row) -> bool:
+    return str(row.id) == LADDER_V2_ID and row.name == LADDER_NAME and row.rules == LADDER_V2_RULES
 
 
 def upgrade() -> None:
     bind = op.get_bind()
-    row = bind.execute(
-        sa.text(
-            "SELECT id, name, active FROM game_ruleset_versions"
-            " WHERE key = '7o3x' AND version = 1"
+    row = _fetch_ruleset(bind)
+    if row is not None and not _ruleset_matches_canonical(row):
+        raise RuntimeError(
+            "0025_register_7o3x_descriptors refuses to run: game_ruleset_versions already "
+            "holds a non-owned (7o3x, 1) row (id "
+            f"{row.id}, name {row.name!r}). This revision only owns its canonical "
+            f"row {RULESET_ID} with the exact shipped contract; resolve the collision "
+            "deliberately before migrating. Nothing was registered."
         )
-    ).first()
+    ladder_row = _fetch_ladder(bind)
+    if ladder_row is not None and not _ladder_matches_canonical(ladder_row):
+        raise RuntimeError(
+            "0025_register_7o3x_descriptors refuses to run: tournament_type_versions "
+            f"already holds a non-owned (ladder, 2) row (id {ladder_row.id}). This "
+            f"revision only owns its canonical row {LADDER_V2_ID} with the exact "
+            "shipped rules; resolve the collision deliberately before migrating. "
+            "Nothing was registered."
+        )
     if row is None:
         bind.execute(
             sa.text(
                 "INSERT INTO game_ruleset_versions"
                 " (id, key, version, name, parameter_schema, content_schema, active)"
-                " VALUES (CAST(:id AS UUID), '7o3x', 1, '7o3x',"
+                " VALUES (CAST(:id AS UUID), '7o3x', 1, :name,"
                 " CAST(:parameter_schema AS JSONB), CAST(:content_schema AS JSONB), TRUE)"
             ),
-            {"id": RULESET_ID, "parameter_schema": PARAMETER_SCHEMA,
-             "content_schema": CONTENT_SCHEMA},
+            {
+                "id": RULESET_ID,
+                "name": RULESET_NAME,
+                "parameter_schema": json.dumps(PARAMETER_SCHEMA),
+                "content_schema": json.dumps(CONTENT_SCHEMA),
+            },
         )
-    elif not row.active and row.name == "Test only":
-        # Generated pre-activation fixture placeholder for this exact (key, version):
-        # normalize it in place, preserving the id and every pinned tournament
-        # reference. Shipped descriptors were never inactive placeholders, so this
-        # branch cannot rewrite production history.
+    elif not row.active:
+        # Exact canonical contract, retired: legitimate reactivation, id preserved.
         bind.execute(
-            sa.text(
-                "UPDATE game_ruleset_versions"
-                " SET name = '7o3x', parameter_schema = CAST(:parameter_schema AS JSONB),"
-                " content_schema = CAST(:content_schema AS JSONB), active = TRUE"
-                " WHERE id = :id"
-            ),
-            {"id": row.id, "parameter_schema": PARAMETER_SCHEMA,
-             "content_schema": CONTENT_SCHEMA},
+            sa.text("UPDATE game_ruleset_versions SET active = TRUE WHERE id = CAST(:id AS UUID)"),
+            {"id": RULESET_ID},
         )
-    row = bind.execute(
-        sa.text(
-            "SELECT id, active, rules FROM tournament_type_versions"
-            " WHERE key = 'ladder' AND version = 2"
-        )
-    ).first()
-    if row is None:
+    if ladder_row is None:
         bind.execute(
             sa.text(
                 "INSERT INTO tournament_type_versions (id, key, version, name, rules, active)"
-                " VALUES (CAST(:id AS UUID), 'ladder', 2, 'Ladder',"
-                " CAST(:rules AS JSONB), TRUE)"
+                " VALUES (CAST(:id AS UUID), 'ladder', 2, :name, CAST(:rules AS JSONB), TRUE)"
             ),
-            {"id": LADDER_V2_ID, "rules": LADDER_V2_RULES},
+            {
+                "id": LADDER_V2_ID,
+                "name": LADDER_NAME,
+                "rules": json.dumps(LADDER_V2_RULES),
+            },
         )
-    elif not row.active and sorted(row.rules.get("compatible_rulesets", ())) == ["7o3x", "si"]:
-        # The generated fixture placeholder already declares exactly the production
-        # compatibility; adopt it as the shipped descriptor without altering rules.
+    elif not ladder_row.active:
         bind.execute(
             sa.text(
-                "UPDATE tournament_type_versions SET name = 'Ladder', active = TRUE"
-                " WHERE id = :id"
+                "UPDATE tournament_type_versions SET active = TRUE"
+                " WHERE id = CAST(:id AS UUID)"
             ),
-            {"id": row.id},
+            {"id": LADDER_V2_ID},
         )
+
+
+def _downgrade_owned(bind, table: str, fetch, matches, pin_column: str) -> None:
+    row = fetch(bind)
+    if row is None or not matches(row):
+        # Absent or not positively owned: never delete/retire arbitrary same-key rows.
+        return
+    pinned = bind.execute(
+        sa.text(f"SELECT 1 FROM tournaments WHERE {pin_column} = :id LIMIT 1"),
+        {"id": row.id},
+    ).first()
+    if pinned is None:
+        bind.execute(sa.text(f"DELETE FROM {table} WHERE id = :id"), {"id": row.id})
+    else:
+        # Pinned descriptor history is preserved; retire the canonical row only.
+        bind.execute(sa.text(f"UPDATE {table} SET active = FALSE WHERE id = :id"), {"id": row.id})
 
 
 def downgrade() -> None:
     bind = op.get_bind()
-    row = bind.execute(
-        sa.text("SELECT id FROM game_ruleset_versions WHERE key = '7o3x' AND version = 1")
-    ).first()
-    if row is not None:
-        pinned = bind.execute(
-            sa.text("SELECT 1 FROM tournaments WHERE game_ruleset_version_id = :id LIMIT 1"),
-            {"id": row.id},
-        ).first()
-        if pinned is None:
-            bind.execute(
-                sa.text("DELETE FROM game_ruleset_versions WHERE id = :id"), {"id": row.id},
-            )
-        else:
-            # Pinned descriptor history is never rewritten; retire it instead.
-            bind.execute(
-                sa.text("UPDATE game_ruleset_versions SET active = FALSE WHERE id = :id"),
-                {"id": row.id},
-            )
-    row = bind.execute(
-        sa.text("SELECT id FROM tournament_type_versions WHERE key = 'ladder' AND version = 2")
-    ).first()
-    if row is not None:
-        pinned = bind.execute(
-            sa.text("SELECT 1 FROM tournaments WHERE type_version_id = :id LIMIT 1"),
-            {"id": row.id},
-        ).first()
-        if pinned is None:
-            bind.execute(
-                sa.text("DELETE FROM tournament_type_versions WHERE id = :id"), {"id": row.id},
-            )
-        else:
-            bind.execute(
-                sa.text("UPDATE tournament_type_versions SET active = FALSE WHERE id = :id"),
-                {"id": row.id},
-            )
+    _downgrade_owned(
+        bind,
+        "game_ruleset_versions",
+        _fetch_ruleset,
+        _ruleset_matches_canonical,
+        "game_ruleset_version_id",
+    )
+    _downgrade_owned(
+        bind,
+        "tournament_type_versions",
+        _fetch_ladder,
+        _ladder_matches_canonical,
+        "type_version_id",
+    )

@@ -172,10 +172,13 @@ provenance and historical accepted-incorrect neutralizations, and preserves SI s
 and defaults. Counter deltas on `score_ledger` are authoritative flat score facts; its legacy
 scalar delta remains zero for flat answers. Participant and result rows carry both counters,
 outcome and winning order. Result/rating context is the pinned game's ruleset; global ratings
-remain keyed by ruleset. Library aggregates exclude neutralized attempts. Migration
-`0025_register_7o3x_descriptors` then registers the active descriptors above; it is
-idempotent, never rewrites pinned descriptor rows, and its downgrade retires (or, when
-unpinned, removes) only the rows it owns.
+remain keyed by ruleset. Library aggregates exclude neutralized attempts.
+`0025_register_7o3x_descriptors` then registers the active descriptors above. It owns
+exactly two canonical rows, identified by deterministic ids plus their full expected
+contract: absent rows are inserted, exactly matching rows make re-runs idempotent and
+reactivate a legitimately retired canonical row, and any non-owned or divergent collision
+refuses the upgrade atomically instead of normalizing foreign data. Downgrade deletes only
+unpinned positively identified canonical rows and retires (never rewrites) pinned ones.
 
 Backend projections for later surfaces:
 - `GameSnapshot.settings` is the actual ruleset parameter type, not an SI fallback.
