@@ -1076,7 +1076,9 @@ async def flat_assigned_game(database, *, correct_target=2, incorrect_target=1):
 
 
 async def flat_progress_until(database, games, game_id, player, predicate):
-    service = TelegramGameService(database)
+    service = TelegramGameService(
+        database, rulesets=FLAT_RULESETS, content_adapters=FLAT_ADAPTERS
+    )
     for _ in range(200):
         view = await service.view(player.telegram_user_id, game_id)
         if predicate(view):
@@ -1094,7 +1096,9 @@ async def test_flat_delivery_projection_terminal_buzz_denial_and_appeal_recovery
     database = Database(database_url)
     try:
         fixture, games, game_id = await flat_assigned_game(database)
-        service = TelegramGameService(database)
+        service = TelegramGameService(
+            database, rulesets=FLAT_RULESETS, content_adapters=FLAT_ADAPTERS
+        )
         first, second, third = fixture.inputs
         # Start and progress to the first revealed question.
         view = await flat_progress_until(

@@ -10,8 +10,10 @@ from sqlalchemy import func, or_, select
 from sitg_bot.application.contracts import GameActOperation
 from sitg_bot.domain.game_action_reasons import game_action_reason
 from sitg_bot.domain.game_deadlines import FINISHED_GAME_CLOSURE_TIMEOUT
+from sitg_bot.domain.game_rulesets import DEFAULT_RULESETS, GameRulesetRegistry
 from sitg_bot.services.persistent_game import PersistentGameService
 from sitg_bot.services.reliable_delivery import TransactionalOutbox
+from sitg_bot.services.ruleset_content import DEFAULT_CONTENT_ADAPTERS, RulesetContentRegistry
 from sitg_bot.services.trust import TrustService
 from sitg_bot.storage.models import (
     AnswerAttemptRecord,
@@ -65,8 +67,25 @@ class _BoundDatabase:
 
 
 class TelegramGameService:
-    def __init__(self, database):
+    def __init__(
+        self,
+        database,
+        *,
+        rulesets: GameRulesetRegistry = DEFAULT_RULESETS,
+        content_adapters: RulesetContentRegistry = DEFAULT_CONTENT_ADAPTERS,
+    ) -> None:
+        # Defaults stay SI-only: flat registries are injected by tests until the
+        # final integration owner activates them in the production wiring.
         self.database = database
+        self.rulesets = rulesets
+        self.content_adapters = content_adapters
+
+    def _games(self, session) -> PersistentGameService:
+        return PersistentGameService(
+            _BoundDatabase(session),
+            rulesets=self.rulesets,
+            content_adapters=self.content_adapters,
+        )
 
     async def view(
         self, telegram_user_id: int, game_id: UUID | None = None, *, reconnect: bool = False
@@ -123,7 +142,7 @@ class TelegramGameService:
                 .with_for_update()
             )
             already_active = observer is not None and observer.active
-            result = await PersistentGameService(_BoundDatabase(session)).observe(
+            result = await self._games(session).observe(
                 game.id, telegram_user_id, confirm_fresh=confirm_fresh
             )
             if not result.joined:
@@ -200,8 +219,7 @@ class TelegramGameService:
                 not view["appeal"] or str(operation.appeal_id) != str(view["appeal"]["id"])
             ):
                 return {"accepted": False, "reason": "appeal_changed"}
-            bound = _BoundDatabase(session)
-            games = PersistentGameService(bound)
+            games = self._games(session)
             accepted = True
             if command in {"join", "buzz", "pause", "resume"}:
                 previous_sequence = view["last_sequence"]
@@ -480,9 +498,9 @@ class TelegramGameService:
                         QuestionRevisionRecord, current.question_revision_id
                     )
                     if not flat:
-                        placement = await PersistentGameService(
-                            _BoundDatabase(session)
-                        )._placement(session, game, current)
+                        placement = await self._games(session)._placement(
+                            session, game, current
+                        )
                         theme = await session.get(
                             ThemeRevisionRecord, placement.theme_revision_id
                         )
@@ -784,7 +802,7 @@ class TelegramGameService:
         )
 
     async def _view(self, session, player, game, member, observer):
-        games = PersistentGameService(_BoundDatabase(session))
+        games = self._games(session)
         snapshot = await games._snapshot(session, game)
         flat = snapshot.game_ruleset == "7o3x"
         rows = (
