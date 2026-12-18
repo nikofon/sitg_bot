@@ -2461,10 +2461,18 @@ class PersistentGameService:
                 )
             )
         if self._is_flat(game):
-            return [await self._event(
+            header = await self._event(
                 session, game.id, "question_started",
                 {"round_id": str(next_round.id), "sequence": next_round.sequence},
-            ), *await self._begin_question_reveal(session, game)]
+            )
+            if settings.message_delay == 0:
+                return [header, *await self._begin_question_reveal(session, game)]
+            # The numbered question header is its own message: the reveal routine,
+            # and therefore the buzz/answer deadlines, start only after the
+            # configured message delay, reusing the shared progression stage.
+            game.progression_stage = "question_reveal_start"
+            game.progression_deadline = now + settings.message_delta
+            return [header]
         placement = await self._placement(session, game, next_round)
         events = [
             await self._event(

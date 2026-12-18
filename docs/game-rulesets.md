@@ -154,8 +154,12 @@ and execution tests additionally cover explicit same-version registry injection.
 
 Every selected question uses ordinary reveal and close deadlines, even when nobody can buzz.
 There are no theme/value announcements or synthetic SI points. After countdown, `message_delay`
-precedes the first question; flat questions start revealing directly. Between questions the
-ordinary `between_questions_delay` and appeal window apply, including the final question.
+precedes the first question; each question then emits its ordered number header and waits
+another `message_delay` (progression stage `question_reveal_start`) before the reveal routine
+starts, so buzz/answer deadlines never run while the header is the only delivered message.
+With `message_delay` of zero the header and the first reveal share one transition.
+Between questions the ordinary `between_questions_delay` and appeal window apply, including the
+final question.
 
 Approved appeals recalculate effective counters, status and winning order from corrected
 chronological answer facts (`recalculate_answers`), without replay or hypothetical answers.
@@ -187,7 +191,8 @@ Backend projections for later surfaces:
 - `QuestionSnapshot.value` is null for flat content; pinned `question_revision_id`,
   `source_packet_version_id` and `source_position` identify the question path.
 - Flat start emits `game_started` then `question_started` (round/sequence), reusing shared
-  token, buzz, judgment and close events. No SI theme or cost events are emitted.
+  token, buzz, judgment and close events. No SI theme or cost events are emitted. A positive
+  `message_delay` makes `question_started` its own transition before the reveal events.
 - Flat `answer_judged` supplies `count_delta` instead of `score_delta`, followed by
   `answer_counts_updated`. Appeal corrections include counter deltas and explicit neutralization;
   attempt snapshots expose `neutralized`. Finalized events include ruleset key/version.

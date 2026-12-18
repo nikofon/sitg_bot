@@ -15,6 +15,9 @@ from sitg_bot.bot.presenters.game import (
     FLAT_RULESET,
     appeal_ballot,
     counts_message,
+    flat_question_header,
+    flat_questions_message,
+    flat_rules_message,
     flat_scoreboard_text,
     game_keyboard,
     join_message,
@@ -60,6 +63,9 @@ FLOW_DELAYS = {
 # Flat 7o3x shares the durable timing machinery but has no theme/cost stages:
 # the start message is spaced from the first question by message_delay, and
 # every question completion (including the last) uses between_questions_delay.
+# The numbered question header is spaced from its own reveal routine by the
+# gameflow (progression stage question_reveal_start), not by this table, so no
+# per-token delivery delay is added here.
 FLAT_FLOW_DELAYS = {
     "ready_countdown": {"game_started": "ready_delay"},
     "game_started": {"question_started": "message_delay"},
@@ -346,6 +352,16 @@ class GameDelivery:
             await self._send(
                 chat, game, messages, "start", start_message(view, self.localization, locale)
             )
+            if view.get("ruleset") == FLAT_RULESET:
+                # Flat replaces the SI theme list with a short rules outline and
+                # the assigned packet's question count, each in its own message.
+                await self._send(
+                    chat, game, messages, "start:rules",
+                    flat_rules_message(view, self.localization, locale),
+                )
+                total = flat_questions_message(view, self.localization, locale)
+                if total is not None:
+                    await self._send(chat, game, messages, "start:questions", total)
         elif kind == "themes_announced":
             text = t(
                 "game.themes",
@@ -383,16 +399,26 @@ class GameDelivery:
                 MessageModel(t("flow.cost", theme=params["theme"], value=params["value"])),
             )
         elif kind == "question_started":
-            await self._send(
-                chat, game, messages, key,
-                MessageModel(
-                    t(
-                        "flow.question_progress",
-                        number=params.get("sequence"),
-                        total=params.get("total") or view.get("question_total") or "—",
-                    )
-                ),
-            )
+            if view.get("ruleset") == FLAT_RULESET:
+                # The ordered question number is announced on its own; the engine
+                # holds the reveal routine for message_delay after it.
+                await self._send(
+                    chat, game, messages, key,
+                    flat_question_header(
+                        params.get("sequence"), self.localization, locale
+                    ),
+                )
+            else:
+                await self._send(
+                    chat, game, messages, key,
+                    MessageModel(
+                        t(
+                            "flow.question_progress",
+                            number=params.get("sequence"),
+                            total=params.get("total") or view.get("question_total") or "—",
+                        )
+                    ),
+                )
         elif kind == "question_token_revealed":
             if time.monotonic() - self.last_edit.get(chat, 0) < 0.8:
                 raise RetryableDeliveryError("Coalesced reveal", retry_after_seconds=1)
@@ -585,19 +611,15 @@ class GameDelivery:
             flat = view.get("ruleset") == FLAT_RULESET
             if question:
                 if flat:
-                    # Flat reconnects show ordered progress instead of a themed
-                    # cost announcement; reveals start immediately, no cost delay.
+                    # Flat reconnects show the same ordered question number header
+                    # instead of a themed cost announcement.
                     await self._send(
                         chat,
                         game,
                         messages,
                         key + ":progress",
-                        MessageModel(
-                            t(
-                                "flow.question_progress",
-                                number=question["sequence"],
-                                total=view.get("question_total") or "—",
-                            )
+                        flat_question_header(
+                            question["sequence"], self.localization, locale
                         ),
                     )
                 else:

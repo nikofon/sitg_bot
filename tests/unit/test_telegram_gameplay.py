@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import html
+import itertools
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -30,6 +31,7 @@ from sitg_bot.bot.handlers.game import (
 )
 from sitg_bot.bot.i18n import LocalizationService
 from sitg_bot.bot.presenters.game import (
+    flat_questions_message,
     game_keyboard,
     join_message,
     plain_chunks,
@@ -1115,31 +1117,135 @@ def flat_view(**changes):
 
 
 @pytest.mark.parametrize("locale", ["en", "ru"])
-async def test_flat_start_message_announces_targets_without_themes(locale):
-    bot, protocol, delivery = fixture(flat_view(locale=locale))
+async def test_flat_start_sends_rules_outline_and_packet_size_without_themes(locale):
+    snapshot = flat_view(locale=locale)
+    bot, protocol, delivery = fixture(snapshot)
     protocol.events = [event(1, "game_started")]
     await delivery.sync(42, GAME)
-    text = bot.send_message.await_args.args[1]
+    texts = [call.args[1] for call in bot.send_message.await_args_list]
     localization = LocalizationService()
-    assert "7o3x" in text
-    assert "7" in text and "3" in text
-    assert "/themes" not in text
-    assert localization.text("flow.started", locale, players="") not in text
+    assert len(texts) == 3
+    # 1) participants and controls, without the rules explanation or a theme list.
+    assert texts[0] == start_message(snapshot, LocalizationService(), locale).text
+    assert "/themes" not in texts[0]
+    assert localization.text("flow.started", locale, players="") not in texts[0]
+    # 2) the short rules outline carries the effective snapshotted targets.
+    assert texts[1] == localization.text(
+        "flow.flat_rules", locale, correct=7, incorrect=3
+    )
+    # 3) the assigned packet size replaces the SI theme list.
+    assert texts[2] == localization.text(
+        "flow.flat_questions.other" if locale == "en" else "flow.flat_questions.many",
+        locale, count=12,
+    )
+    assert "theme" not in texts[2].lower()
     # The buzz/pause/appeal keyboard is installed for flat participants too.
-    markup = bot.send_message.await_args.kwargs["reply_markup"]
+    markup = bot.send_message.await_args_list[0].kwargs["reply_markup"]
     assert isinstance(markup, ReplyKeyboardMarkup)
+    # A retried batch replays from the ledger without duplicate beginning messages.
+    sent = bot.send_message.await_count
+    protocol.sequence = 0
+    restarted = GameDelivery(bot, LocalizationService(), protocol, None)
+    await restarted.sync(42, GAME)
+    assert bot.send_message.await_count == sent
+
+
+@pytest.mark.parametrize(
+    "total,form", [(1, "one"), (4, "few"), (12, "many")]
+)
+def test_flat_packet_size_message_uses_the_real_question_count(total, form):
+    snapshot = flat_view(locale="ru", question_total=total)
+    text = flat_questions_message(snapshot, LocalizationService(), "ru").text
+    assert text == LocalizationService().plural("flow.flat_questions", "ru", total)
+    assert text == LocalizationService().text(f"flow.flat_questions.{form}", "ru", count=total)
+    assert str(total) in text
+
+
+async def test_flat_rules_outline_uses_nondefault_configured_targets():
+    snapshot = flat_view(locale="en", targets={"correct": 5, "incorrect": 2})
+    bot, protocol, delivery = fixture(snapshot)
+    protocol.events = [event(1, "ready_countdown")]
+    await delivery.sync(42, GAME)
+    texts = [call.args[1] for call in bot.send_message.await_args_list]
+    assert texts[1] == LocalizationService().text(
+        "flow.flat_rules", "en", correct=5, incorrect=2
+    )
+    assert " 7 " not in texts[1] and "7 correct" not in texts[1]
 
 
 @pytest.mark.parametrize("locale", ["en", "ru"])
-async def test_flat_question_progress_is_ordered_and_value_free(locale):
+async def test_flat_question_number_is_its_own_ordered_value_free_message(locale):
     bot, protocol, delivery = fixture(flat_view(locale=locale))
     protocol.events = [question_started_event(1, 4)]
     await delivery.sync(42, GAME)
+    assert bot.send_message.await_count == 1
     text = bot.send_message.await_args.args[1]
     assert text == LocalizationService().text(
-        "flow.question_progress", locale, number=4, total=12
+        "flow.flat_question_number", locale, number=4
     )
+    assert "№4" in text and "12" not in text
     assert "theme" not in text.lower()
+
+
+async def test_flat_question_number_headers_advance_and_never_delay_the_reveal(monkeypatch):
+    clock = itertools.count(1.0)
+    monkeypatch.setattr("sitg_bot.bot.game_delivery.time.monotonic", lambda: next(clock))
+    bot, protocol, delivery = fixture(flat_view(locale="en"))
+    protocol.events = [question_started_event(1, 1)]
+    await delivery.sync(42, GAME)
+    assert bot.send_message.await_args.args[1] == "Question №1"
+    # The engine spaces the reveal by message_delay; delivery must not add a
+    # second gate on every revealed token frame of the same question.
+    protocol.events.append(event(
+        2, "question_token_revealed", round_id=ROUND, text="Part",
+        revealed_token_count=1, total_token_count=2,
+    ))
+    protocol.events.append(event(
+        3, "question_token_revealed", round_id=ROUND, text="Part two",
+        revealed_token_count=2, total_token_count=2,
+    ))
+    await delivery.sync(42, GAME)
+    assert protocol.sequence == 3
+    protocol.events.append(question_started_event(4, 2, round_id=UUID(int=6)))
+    protocol.events.append(event(
+        5, "question_token_revealed", round_id=UUID(int=6), text="Second question",
+        revealed_token_count=1, total_token_count=1,
+    ))
+    await delivery.sync(42, GAME)
+    assert protocol.sequence == 5
+    texts = [call.args[1] for call in bot.send_message.await_args_list]
+    assert "Question №2" in texts
+    # The header always precedes the question text of the same round.
+    header_index = texts.index("Question №2")
+    assert any(text.startswith("Second question") for text in texts[header_index + 1:])
+    # A cursor retry replays the ledger without duplicate headers or reveals.
+    sent = bot.send_message.await_count
+    protocol.sequence = 0
+    restarted = GameDelivery(bot, LocalizationService(), protocol, None)
+    await restarted.sync(42, GAME)
+    assert bot.send_message.await_count == sent
+    assert protocol.sequence == 5
+
+
+async def test_si_beginning_keeps_its_single_start_message_and_theme_list():
+    bot, protocol, delivery = fixture(view(locale="en"))
+    protocol.events = [
+        event(1, "game_started"),
+        event(2, "themes_announced", themes=[{"name": "Theme A"}, {"name": "Theme B"}]),
+        event(3, "question_cost_announced", round_id=ROUND, theme="Theme A", value=10),
+    ]
+    await delivery.sync(42, GAME)
+    texts = [call.args[1] for call in bot.send_message.await_args_list]
+    localization = LocalizationService()
+    assert texts[0] == start_message(view(locale="en"), localization, "en").text
+    # SI keeps the theme list instead of a flat rules/packet-size beginning.
+    assert texts[1] == localization.text(
+        "game.themes", "en", themes="1) Theme A\n2) Theme B"
+    )
+    assert texts[2] == localization.text("flow.cost", "en", theme="Theme A", value=10)
+    assert not any("Question №" in text for text in texts)
+    assert "start:rules" not in protocol.messages
+    assert "start:questions" not in protocol.messages
 
 
 async def test_flat_start_to_first_question_delay_survives_restart(monkeypatch):
@@ -1297,7 +1403,7 @@ async def test_flat_reconnect_shows_progress_and_counts_not_cost():
     texts = [call.args[1] for call in bot.send_message.await_args_list]
     localization = LocalizationService()
     assert localization.text("flow.reconnected", "ru") in texts
-    assert localization.text("flow.question_progress", "ru", number=3, total=12) in texts
+    assert localization.text("flow.flat_question_number", "ru", number=3) in texts
     assert not any("Question for" in text or "Вопрос за" in text for text in texts)
     assert "counters" in protocol.messages
     assert protocol.messages["screen"]["round_id"] == ROUND

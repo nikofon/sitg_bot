@@ -468,7 +468,21 @@ async def test_flat_reveal_buzz_arbitration_persisted_deadlines_and_scheduler(ex
     games = PersistentGameService(database, rulesets=RULESETS, content_adapters=ADAPTERS)
     assert (await games.recover(game_id)).progression_deadline == deadline
     snapshot = (await games.progress_due(game_id, now=deadline)).snapshot
-    snapshot = (await games.progress_due(game_id, now=snapshot.progression_deadline)).snapshot
+    started = await games.progress_due(game_id, now=snapshot.progression_deadline)
+    # The numbered question header is its own message: with a configured message
+    # delay the reveal routine (and therefore buzz/answer deadlines) waits for it.
+    assert [event["kind"] for event in started.events] == ["question_started"]
+    assert started.events[0]["payload"]["sequence"] == 1
+    assert started.snapshot.progression_stage == "question_reveal_start"
+    assert started.snapshot.question.revealed_token_count == 0
+    assert started.snapshot.buzz_deadline is None
+    assert started.snapshot.answer_deadline is None
+    assert not (await games.progress_due(
+        game_id, now=started.snapshot.progression_deadline - timedelta(microseconds=1),
+    )).accepted
+    snapshot = (await games.progress_due(
+        game_id, now=started.snapshot.progression_deadline
+    )).snapshot
     assert snapshot.question.revealed_token_count == 1
     assert not snapshot.question.fully_announced
     assert snapshot.question.source_packet_version_id == stored.version_id
@@ -502,6 +516,69 @@ async def test_flat_reveal_buzz_arbitration_persisted_deadlines_and_scheduler(ex
     assert not (await games.progress_due(
         game_id, now=snapshot.progression_deadline - timedelta(microseconds=1),
     )).accepted
+
+
+@pytest.mark.parametrize("message_delay", [0, 2])
+async def test_flat_question_number_headers_are_spaced_by_message_delay(
+    execution, message_delay
+):
+    """Each numbered question header precedes its reveal routine by message_delay."""
+    database, fixture, stored, games, _ = execution
+    async with database.transaction() as session:
+        policy = await session.scalar(select(TournamentPolicyVersionRecord).where(
+            TournamentPolicyVersionRecord.tournament_id == fixture.tournament_id,
+        ))
+        policy.default_parameters = {**policy.default_parameters, "ready_delay": 0,
+                                     "message_delay": message_delay,
+                                     "question_token_delay": 1,
+                                     "question_token_target_chars": 8,
+                                     "between_questions_delay": 0}
+    first = fixture.inputs[0]
+    snapshot = await games.create_game(stored.version_id, list(fixture.inputs),
+                                       tournament_id=fixture.tournament_id)
+    game_id = snapshot.id
+    for player in fixture.inputs:
+        snapshot = (await games.join(game_id, player.telegram_user_id)).snapshot
+    started = await games.progress_due(game_id, now=snapshot.progression_deadline)
+    assert [event["kind"] for event in started.events] == ["game_started"]
+    header = await games.progress_due(game_id, now=started.snapshot.progression_deadline)
+    kinds = [event["kind"] for event in header.events]
+    assert kinds[0] == "question_started"
+    assert header.events[0]["payload"]["sequence"] == 1
+    if message_delay:
+        assert kinds == ["question_started"]
+        assert header.snapshot.question.revealed_token_count == 0
+        # Nobody can buzz into an unrevealed question while the header is pending.
+        with pytest.raises(ValueError):
+            await games.buzz(game_id, first.telegram_user_id)
+        assert not (await games.progress_due(
+            game_id,
+            now=header.snapshot.progression_deadline - timedelta(microseconds=1),
+        )).accepted
+        snapshot = (await games.progress_due(
+            game_id, now=header.snapshot.progression_deadline
+        )).snapshot
+    else:
+        assert "question_token_revealed" in kinds
+        snapshot = header.snapshot
+    assert snapshot.question.revealed_token_count == 1
+    assert (await games.buzz(game_id, first.telegram_user_id)).accepted
+    closed = (await games.answer(game_id, first.telegram_user_id, "Answer 0")).snapshot
+    assert closed.phase == "intermission"
+    second = await games.progress_due(game_id, now=closed.progression_deadline)
+    kinds = [event["kind"] for event in second.events]
+    assert next(
+        event for event in second.events if event["kind"] == "question_started"
+    )["payload"]["sequence"] == 2
+    if message_delay:
+        assert kinds == ["question_started"]
+        assert second.snapshot.question.revealed_token_count == 0
+        assert (await games.progress_due(
+            game_id, now=second.snapshot.progression_deadline
+        )).snapshot.question.revealed_token_count == 1
+    else:
+        assert "question_token_revealed" in kinds
+        assert second.snapshot.question.revealed_token_count == 1
 
 
 @pytest.mark.parametrize("state", ["reserved", "burnt"])

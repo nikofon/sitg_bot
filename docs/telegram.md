@@ -196,10 +196,17 @@ reveal coalescing and chunking, durable timing, cleanup) also projects the flat
 7o3x ruleset for Ladder games. The gateway constructs `TelegramGameService` with the
 activated default registries (`registries.py`), matching every other consumer. Flat differences:
 
-- No themes or costs: `game_started` is followed by `question_started`, which announces
-  ordered progress (“Question N of M”) from the materialized packet rounds. Question
-  `value` is null and never rendered; `/themes` and theme lists stay unavailable because
-  flat games announce no themes (capability-gated, never a fake list).
+- No themes or costs: the flat beginning replaces the SI theme list with two extra
+  messages sent together with the start message: a short rules outline built from the
+  effective snapshotted targets (`Answer {correct} questions correctly to win. If you
+  answer {incorrect} questions incorrectly, you automatically lose.`) and the assigned
+  packet size (`Game is played on {count} questions`) taken from the immutable
+  materialized round count, never from mutable packet content. Ledger keys `start:rules`
+  and `start:questions` make both idempotent across retries and restarts.
+  `game_started` is followed by `question_started`, which announces the ordered question
+  number in its own message (`Question №N`, U+2116) from the materialized packet rounds.
+  Question `value` is null and never rendered; `/themes` and theme lists stay unavailable
+  because flat games announce no themes (capability-gated, never a fake list).
 - Scores are pairs: participant scores are `{correct, incorrect}`. `/score`, `/results`,
   `scoreboard` events and the durable counters message (ledger key `counters`, edited
   after every `answer_counts_updated`) render ✅/❌ counts ordered by the backend ranking
@@ -217,13 +224,20 @@ activated default registries (`registries.py`), matching every other consumer. F
   `appeal_score_corrected` re-edits the durable counters message; after completion it
   re-renders the final results message. Corrections restore or remove buzz eligibility
   and can revise the winner order without any replay.
-- Reconnection shows the ordered question progress instead of a theme/cost announcement,
-  then restores the question text (hidden while another player answers), the answer,
-  commentary and accepted answers only after completion, plus the counters message.
+- Reconnection shows the same ordered question number header instead of a theme/cost
+  announcement, then restores the question text (hidden while another player answers),
+  the answer, commentary and accepted answers only after completion, plus the counters
+  message.
 - Flat message spacing: `FLAT_FLOW_DELAYS` measures `game_started → question_started`
   with `message_delay` and `question_completed → question_started`/`game_completed` with
-  `between_questions_delay` from actual Telegram delivery time. All-terminal remaining
-  questions still render with the ordinary backend reveal/buzz timings.
+  `between_questions_delay` from actual Telegram delivery time. The numbered header is
+  spaced from its own question routine by the gameflow instead: `_start_next_round`
+  emits `question_started` alone and reuses progression stage `question_reveal_start`
+  with a persisted `message_delay` deadline, so the reveal, buzz and answer deadlines
+  only start after that delay and no per-token delivery delay is added. With
+  `message_delay` of zero the header and the first reveal stay in one transition.
+  All-terminal remaining questions still render with the ordinary backend reveal/buzz
+  timings.
 
 ## Recovery, exit, and cleanup
 

@@ -125,14 +125,11 @@ def start_message(view, localization, locale):
         game_keyboard() if any(p["self"] for p in view["participants"]) else RemoveKeyboardModel()
     )
     if view.get("ruleset") == FLAT_RULESET:
-        targets = view.get("targets") or {}
-        text = localization.text(
-            "flow.started_flat",
-            locale,
-            correct=targets.get("correct", "—"),
-            incorrect=targets.get("incorrect", "—"),
-            players="{players}",
-        ).replace("{players}", players)
+        # The flat rules outline is its own beginning message; the start message
+        # keeps only the participants and the shared controls.
+        text = localization.text("flow.started_flat", locale, players="{players}").replace(
+            "{players}", players
+        )
     else:
         text = localization.text("flow.started", locale, players="{players}").replace(
             "{players}", players
@@ -140,6 +137,37 @@ def start_message(view, localization, locale):
     if view.get("question_fully_read_indication", True):
         text += "\n\n" + localization.text("flow.question_fully_read_indication", locale)
     return MessageModel(text, keyboard)
+
+
+def flat_rules_message(view, localization, locale):
+    """Short beginning rules outline from the effective snapshotted targets."""
+    targets = view.get("targets") or {}
+    return MessageModel(
+        localization.text(
+            "flow.flat_rules",
+            locale,
+            correct=targets.get("correct", "—"),
+            incorrect=targets.get("incorrect", "—"),
+        )
+    )
+
+
+def flat_questions_message(view, localization, locale):
+    """Beginning packet size: the materialized round count, never packet content."""
+    total = view.get("question_total")
+    if not total:
+        return None
+    return MessageModel(localization.plural("flow.flat_questions", locale, int(total)))
+
+
+def flat_question_header(number, localization, locale):
+    """Ordered question number as its own message before the question routine."""
+    return MessageModel(
+        localization.text(
+            "flow.flat_question_number", locale,
+            number=number if number is not None else "—",
+        )
+    )
 
 
 def flat_ranking_value(player):
