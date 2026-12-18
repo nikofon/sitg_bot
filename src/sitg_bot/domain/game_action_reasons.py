@@ -32,9 +32,8 @@ def game_action_reason(view: dict, command: str) -> str:
     if command in {"buzz", "answer"}:
         if view.get("phase") != "question" or not question:
             return "no_question"
-        # Flat terminal competitors keep spectating but lose buzz eligibility;
-        # their denial must name the outcome instead of a generic restriction.
-        if player.get("outcome") in {"won", "lost"}:
+        # Competitive terminal outcomes restrict buzzing only before Bananza.
+        if not view.get("bananza") and player.get("outcome") in {"won", "lost"}:
             return "outcome_won" if player["outcome"] == "won" else "outcome_lost"
         buzzer = question.get("accepted_buzzer_id")
         if command == "answer":

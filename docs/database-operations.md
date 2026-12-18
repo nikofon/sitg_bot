@@ -60,6 +60,11 @@ chain require an intentional reset; stamping them with this revision is unsuppor
 Subsequent schema changes require new ordered migrations.
 
 Run `alembic upgrade head` against the server database before restarting after an update.
+Revision `0026_bananza_continuation` adds the persisted automatic Bananza flag and each
+answer's competitive/practice scope. Historical games default to no continuation and historical
+answers remain competitive; migration/read recovery never reopens finished games. Practice
+answers retain ordinary content history but contribute zero official score facts. Do not
+downgrade a database with Bananza history: removing answer scope would lose that distinction.
 Revision `0025_register_7o3x_descriptors` registers the active descriptors for the flat
 ruleset: `game_ruleset_versions` (`7o3x`, version 1, display name exactly `7o3x`) and
 `tournament_type_versions` (`ladder`, version 2, `compatible_rulesets: ["si", "7o3x"]`).

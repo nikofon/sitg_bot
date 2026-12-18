@@ -208,18 +208,26 @@ activated default registries (`registries.py`), matching every other consumer. F
   Question `value` is null and never rendered; `/themes` and theme lists stay unavailable
   because flat games announce no themes (capability-gated, never a fake list).
 - Scores are pairs: participant scores are `{correct, incorrect}`. `/score`, `/results`,
-  `scoreboard` events and the durable counters message (ledger key `counters`, edited
-  after every `answer_counts_updated`) render ✅/❌ counts ordered by the backend ranking
-  contract (`domain/seven_o_three_x.ranking_key`); presenters never re-derive flat rules.
+  `scoreboard` events and explicit recovery counters render ✅/❌ counts ordered by the backend
+  ranking contract (`domain/seven_o_three_x.ranking_key`); presenters never re-derive flat rules.
+  Automatic scores are fresh, event-ledger-deduplicated messages only after question completion,
+  and only if that question changed official counters/progress. They use the event's immutable
+  scoreboard snapshot, not a newer live view. Wrong attempts never send/edit a score mid-question;
+  later changed questions each get their own summary. Unchanged/practice-only questions are silent.
+  The separate `counters` recovery/appeal projection remains editable.
   Final results show the backend's shared places, won/lost markers and the recorded
   ruleset/tournament rating changes — never point totals or “Without penalties”.
 - Winning and losing: reaching the correct target wins; reaching the incorrect target
   eliminates. `answer_counts_updated` carries the effective counter/outcome/winning-order
   facts and triggers a one-time localized notice naming the winner/loser. Terminal
   players remain participants and spectators: they keep viewing, reconnect, chat, pause,
-  appeal and the appeal electorate, while buzz/answer are denied with outcome-specific
-  messages (`game.denied.outcome_won` / `game.denied.outcome_lost`) instead of the
-  generic ineligibility text.
+  appeal and the appeal electorate. Before Bananza, buzz/answer are denied with outcome-specific
+  messages (`game.denied.outcome_won` / `game.denied.outcome_lost`) instead of generic
+  ineligibility text. When every actual player has won/lost, `bananza_activated` sends one
+  localized, event-ledger-deduplicated notice that everyone may continue playing/buzzing without
+  affecting final results. Its `message_delay` gate persists across retries/restarts.
+  Bananza restores normal per-question eligibility; spent attempts, pauses and other restrictions
+  still apply. Displayed official counts stay unchanged by practice answers.
 - Appeals reuse the existing selection/voting/escalation flow unchanged. A mid-game
   `appeal_score_corrected` re-edits the durable counters message; after completion it
   re-renders the final results message. Corrections restore or remove buzz eligibility
@@ -239,8 +247,7 @@ activated default registries (`registries.py`), matching every other consumer. F
   when a header send is flood-waited, retried or restarted after that backend deadline.
   The gate expires once, so later token frames of the same question are never re-delayed,
   and with `message_delay` of zero the header and the first reveal stay in one transition.
-  All-terminal remaining questions still render with the ordinary backend reveal/buzz
-  timings.
+  Bananza continuation retains the ordinary backend reveal/buzz timings for remaining questions.
 
 ## Recovery, exit, and cleanup
 

@@ -1320,6 +1320,9 @@ class GameRecord(Base, TimestampMixin):
     )
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="lobby")
     phase: Mapped[str] = mapped_column(String(24), nullable=False, default="lobby")
+    bananza: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     current_round_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("question_rounds.id", use_alter=True, name="fk_game_current_round")
     )
@@ -1942,6 +1945,9 @@ class AnswerAttemptRecord(Base, TimestampMixin):
     final_correct: Mapped[bool] = mapped_column(Boolean, nullable=False)
     neutralized: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    competitive: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
     )
     answer_event_sequence: Mapped[int | None] = mapped_column(Integer)
     judged_at: Mapped[datetime] = mapped_column(

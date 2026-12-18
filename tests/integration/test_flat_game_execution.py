@@ -24,6 +24,7 @@ from sitg_bot.storage.database import Database
 from sitg_bot.storage.models import (
     AnswerAttemptRecord,
     DurableJobRecord,
+    GameEventRecord,
     GameObserverRecord,
     GameParticipantRecord,
     GameRecord,
@@ -157,7 +158,7 @@ async def test_failed_assignment_rolls_back_every_execution_and_burn(
                                        tournament_id=fixture.tournament_id)
 
 
-async def test_terminal_spectating_timeouts_all_question_recovery_and_separate_ratings(execution):
+async def test_bananza_continuation_recovery_official_results_and_separate_ratings(execution):
     database, fixture, stored, games, _ = execution
     async with database.transaction() as session:
         session.add(RulesetRatingRecord(ruleset_key="si", player_id=fixture.players[0].id,
@@ -190,16 +191,32 @@ async def test_terminal_spectating_timeouts_all_question_recovery_and_separate_r
     snapshot = (await games.buzz(game_id, third)).snapshot
     snapshot = (await games.progress_due(game_id, now=snapshot.answer_deadline)).snapshot
     assert snapshot.participants[2].score == {"correct": 0, "incorrect": 1}
-    assert snapshot.phase == "question"  # Nobody can buzz; normal buzz timer still runs.
+    assert snapshot.phase == "question" and snapshot.bananza
+    assert set(snapshot.question.eligible_player_ids) == {first}
     assert snapshot.buzz_deadline is not None
     games = PersistentGameService(database, rulesets=RULESETS, content_adapters=ADAPTERS)
     recovered = await games.recover(game_id)
     assert recovered.participants[0].winning_order == winning_order
-    assert not recovered.question.eligible_player_ids
+    assert recovered.bananza
+    assert set(recovered.question.eligible_player_ids) == {first}
+    # The newly terminal competitors already attempted this question; Bananza
+    # restores normal play, not a second attempt on the same question.
+    with pytest.raises(ValueError, match="eligible"):
+        await games.buzz(game_id, second)
     await games.abandon_player(game_id, first)
     reconnected = (await games.join(game_id, first)).snapshot
     assert reconnected.participants[0].outcome == "won"
-    assert first not in reconnected.question.eligible_player_ids
+    assert first in reconnected.question.eligible_player_ids
+    await games.buzz(game_id, first)
+    practice = await games.answer(game_id, first, "Answer 2")
+    # This question changed competitive counters before activation, so its close
+    # still gets exactly one summary even though the closing answer is practice.
+    assert [e["kind"] for e in practice.events] == [
+        "answer_judged", "question_completed", "scoreboard",
+    ]
+    assert practice.events[0]["payload"]["competitive"] is False
+    assert practice.snapshot.participants[0].score == {"correct": 2, "incorrect": 0}
+    assert practice.snapshot.question.attempts[-1].competitive is False
     seen = {3}
     for _ in range(20):
         snapshot = await games.recover(game_id)
@@ -211,7 +228,7 @@ async def test_terminal_spectating_timeouts_all_question_recovery_and_separate_r
         if snapshot.question:
             seen.add(snapshot.question.sequence)
         if snapshot.phase == "question":
-            assert not snapshot.question.eligible_player_ids
+            assert set(snapshot.question.eligible_player_ids) == {first, second, third}
             assert snapshot.buzz_deadline is not None
     assert snapshot.status == "finalized" and seen == {3, 4, 5, 6, 7}
     assert [p.place for p in snapshot.participants] == [Decimal(1), Decimal("2.5"), Decimal("2.5")]
@@ -234,6 +251,23 @@ async def test_terminal_spectating_timeouts_all_question_recovery_and_separate_r
         ).where(QuestionRoundRecord.game_id == game_id)))
         assert any(a.timed_out for a in attempts)
         assert all(a.answer_event_sequence for a in attempts)
+        assert len([a for a in attempts if not a.competitive]) == 1
+        practice_ledger = list(await session.scalars(select(ScoreLedgerRecord).join(
+            AnswerAttemptRecord, AnswerAttemptRecord.id == ScoreLedgerRecord.attempt_id,
+        ).where(ScoreLedgerRecord.game_id == game_id,
+                AnswerAttemptRecord.competitive.is_(False))))
+        assert all(row.correct_delta == row.incorrect_delta == row.delta == 0
+                   for row in practice_ledger)
+        assert await session.scalar(select(func.count()).select_from(GameEventRecord).where(
+            GameEventRecord.game_id == game_id, GameEventRecord.kind == "bananza_activated",
+        )) == 1
+        statistics = await PacketLibraryService(
+            database, rulesets=RULESETS, content_adapters=ADAPTERS,
+        )._question_statistics(session, stored.version_id)
+        assert sum(s["attempts"] for s in statistics.values()) == len(attempts)
+    # Reads/retried deadline jobs never reopen a completed historical game.
+    assert (await games.recover(game_id)).status == "finalized"
+    assert not (await games.progress_due(game_id)).accepted
 
 
 async def test_accepted_incorrect_neutralizes_reinstates_and_updates_library(execution):
@@ -290,6 +324,223 @@ async def test_accepted_incorrect_neutralizes_reinstates_and_updates_library(exe
         assert await session.scalar(select(func.count()).select_from(GameParticipantRecord).where(
             GameParticipantRecord.game_id == game_id,
         )) == 3
+
+
+async def test_bananza_appeals_never_promote_practice_and_do_not_unlatch(execution):
+    database, fixture, stored, games, _ = execution
+    async with database.transaction() as session:
+        policy = await session.scalar(select(TournamentPolicyVersionRecord).where(
+            TournamentPolicyVersionRecord.tournament_id == fixture.tournament_id,
+        ))
+        policy.default_parameters = {**policy.default_parameters,
+                                     "correct_target": 1, "incorrect_target": 2}
+        policy.policies = {**policy.policies, "appeal_escalation_enabled": True}
+    first, second, third = [p.telegram_user_id for p in fixture.inputs]
+    snapshot = await games.create_game(stored.version_id, list(fixture.inputs),
+                                       tournament_id=fixture.tournament_id)
+    game_id = snapshot.id
+    for player in (first, second, third):
+        await games.join(game_id, player)
+    await games.advance(game_id)
+    await games.advance(game_id)
+    await games.buzz(game_id, first)
+    snapshot = (await games.answer(game_id, first, "Answer 0")).snapshot
+    snapshot = (await games.submit_appeal(game_id, second, {first, second, third})).snapshot
+    official_appeal = snapshot.appeal.id
+    for voter in (first, second):
+        await games.vote_appeal(game_id, official_appeal, voter, approve=False)
+    await games.choose_appeal_escalation(game_id, official_appeal, second, escalate=True)
+    await games.submit_appeal_commentary(game_id, official_appeal, second, "Review")
+    for number, player in ((1, second), (2, third)):
+        await games.advance(game_id)
+        await games.buzz(game_id, player)
+        transition = await games.answer(game_id, player, f"Answer {number}")
+        assert transition.snapshot.bananza is (number == 2)
+    assert [e["kind"] for e in transition.events] == [
+        "answer_judged", "answer_counts_updated", "bananza_activated",
+        "question_completed", "scoreboard",
+    ]
+    official_order = [p.winning_order for p in transition.snapshot.participants]
+    await games.advance(game_id)
+    await games.buzz(game_id, first)
+    await games.answer(game_id, first, "wrong practice")
+    await games.buzz(game_id, second)
+    snapshot = (await games.answer(game_id, second, "Answer 3")).snapshot
+    target = snapshot.question.attempts[0]
+    assert not target.competitive
+    snapshot = (await games.submit_appeal(
+        game_id, first, {first, second, third}, target_attempt_id=target.id,
+    )).snapshot
+    practice_appeal = snapshot.appeal.id
+    for voter in (first, second):
+        snapshot = (await games.vote_appeal(
+            game_id, practice_appeal, voter, approve=True,
+        )).snapshot
+    assert [p.winning_order for p in snapshot.participants] == official_order
+    assert snapshot.question.attempts[1].neutralized
+    await games.advance(game_id)
+    games = PersistentGameService(database, rulesets=RULESETS, content_adapters=ADAPTERS)
+    snapshot = (await games.decide_escalated_appeal(
+        official_appeal, fixture.manager.id, approve=True,
+    )).snapshot
+    assert snapshot.bananza  # Official appeals still recalculate, never replay/reclassify.
+    assert snapshot.participants[0].outcome is None
+    assert snapshot.participants[0].score == {"correct": 0, "incorrect": 1}
+    assert set(snapshot.question.eligible_player_ids) == {first, second, third}
+    await games.buzz(game_id, first)
+    snapshot = (await games.answer(game_id, first, "Answer 4")).snapshot
+    assert snapshot.participants[0].score == {"correct": 0, "incorrect": 1}
+    assert snapshot.participants[0].winning_order is None
+    assert snapshot.participants[1].winning_order == official_order[1]
+    for _ in range(10):
+        if snapshot.status == "finalized":
+            break
+        snapshot = (await games.progress_due(
+            game_id, now=snapshot.progression_deadline or snapshot.buzz_deadline,
+        )).snapshot
+    assert snapshot.status == "finalized"
+    assert [p.place for p in snapshot.participants] == [3, 1, 2]
+    async with database.sessions() as session:
+        result = await session.get(GameResultRecord, (game_id, fixture.players[0].id))
+        assert (result.correct_count, result.incorrect_count, result.outcome) == (0, 1, None)
+        deltas = list(await session.scalars(select(ScoreLedgerRecord).where(
+            ScoreLedgerRecord.appeal_id == practice_appeal,
+        )))
+        assert len(deltas) == 2
+        assert all(r.correct_delta == r.incorrect_delta == r.delta == 0 for r in deltas)
+        assert await session.scalar(select(func.count()).select_from(GameEventRecord).where(
+            GameEventRecord.game_id == game_id, GameEventRecord.kind == "bananza_activated",
+        )) == 1
+
+
+@pytest.mark.parametrize("all_terminal", [False, True])
+async def test_bananza_uses_all_actual_players_not_only_connected_players(execution, all_terminal):
+    database, fixture, stored, games, _ = execution
+    first, second, third = [p.telegram_user_id for p in fixture.inputs]
+    snapshot = await games.create_game(stored.version_id, list(fixture.inputs),
+                                       tournament_id=fixture.tournament_id)
+    game_id = snapshot.id
+    for player in (first, second, third):
+        await games.join(game_id, player)
+    await games.advance(game_id)
+    await games.advance(game_id)
+    if all_terminal:
+        await games.buzz(game_id, third)
+        await games.answer(game_id, third, "wrong")
+    await games.abandon_player(game_id, third)
+    for player in (first, second):
+        await games.buzz(game_id, player)
+        transition = await games.answer(game_id, player, "wrong")
+    assert transition.snapshot.bananza is all_terminal
+    if not all_terminal:
+        restored = (await games.join(game_id, third)).snapshot
+        assert third in restored.question.eligible_player_ids
+        await games.buzz(game_id, third)
+        transition = await games.answer(game_id, third, "wrong")
+        assert transition.snapshot.bananza
+    assert transition.snapshot.phase == "question"
+    assert not transition.snapshot.question.eligible_player_ids  # All already attempted.
+    closed = await games.progress_due(game_id, now=transition.snapshot.buzz_deadline)
+    next_question = await games.progress_due(game_id, now=closed.snapshot.progression_deadline)
+    assert next_question.snapshot.status == "active"
+    assert next_question.snapshot.question.sequence == 2
+    active = {first, second} if all_terminal else {first, second, third}
+    assert set(next_question.snapshot.question.eligible_player_ids) == active
+
+
+@pytest.mark.parametrize("last_question", [False, True])
+async def test_appeal_can_activate_bananza_at_question_and_packet_boundaries(
+    execution, last_question,
+):
+    database, fixture, stored, games, _ = execution
+    async with database.transaction() as session:
+        policy = await session.scalar(select(TournamentPolicyVersionRecord).where(
+            TournamentPolicyVersionRecord.tournament_id == fixture.tournament_id,
+        ))
+        policy.default_parameters = {**policy.default_parameters,
+                                     "correct_target": 1, "incorrect_target": 2}
+    first, second, third = [p.telegram_user_id for p in fixture.inputs]
+    snapshot = await games.create_game(stored.version_id, list(fixture.inputs),
+                                       tournament_id=fixture.tournament_id)
+    game_id = snapshot.id
+    for player in (first, second, third):
+        await games.join(game_id, player)
+    await games.advance(game_id)
+    for number, player in enumerate((first, second)):
+        await games.advance(game_id)
+        await games.buzz(game_id, player)
+        await games.answer(game_id, player, f"Answer {number}")
+    snapshot = (await games.advance(game_id)).snapshot
+    if last_question:
+        while snapshot.question.sequence < 7:
+            closed = await games.progress_due(game_id, now=snapshot.buzz_deadline)
+            snapshot = (await games.progress_due(
+                game_id, now=closed.snapshot.progression_deadline,
+            )).snapshot
+    await games.buzz(game_id, third)
+    snapshot = (await games.answer(game_id, third, "wrong")).snapshot
+    assert not snapshot.bananza
+    await games.progress_due(game_id, now=snapshot.buzz_deadline)
+    snapshot = (await games.submit_appeal(game_id, third, {first, second, third})).snapshot
+    for voter in (first, second):
+        transition = await games.vote_appeal(game_id, snapshot.appeal.id, voter, approve=True)
+    assert transition.snapshot.bananza
+    assert [e["kind"] for e in transition.events][-2:] == [
+        "appeal_score_corrected", "bananza_activated",
+    ]
+    snapshot = (await games.advance(game_id)).snapshot
+    if last_question:
+        assert snapshot.status == "finalized"  # Never manufacture another question.
+    else:
+        assert snapshot.status == "active"
+        assert set(snapshot.question.eligible_player_ids) == {first, second, third}
+
+
+async def test_solo_bananza_and_old_completed_game_do_not_reopen_on_read(execution, monkeypatch):
+    database, fixture, stored, games, _ = execution
+    first = fixture.inputs[0].telegram_user_id
+    snapshot = await games.create_game(stored.version_id, [fixture.inputs[0]],
+                                       tournament_id=fixture.tournament_id)
+    game_id = snapshot.id
+    await games.join(game_id, first)
+    await games.advance(game_id)
+    await games.advance(game_id)
+    await games.buzz(game_id, first)
+    original = games._event
+
+    async def fail_activation(session, game_id, kind, payload):
+        if kind == "bananza_activated":
+            raise RuntimeError("activation rollback")
+        return await original(session, game_id, kind, payload)
+
+    monkeypatch.setattr(games, "_event", fail_activation)
+    with pytest.raises(RuntimeError, match="activation rollback"):
+        await games.answer(game_id, first, "wrong")
+    recovered = await games.recover(game_id)
+    assert not recovered.bananza
+    assert recovered.participants[0].incorrect_count == 0
+    assert not recovered.question.attempts
+    monkeypatch.setattr(games, "_event", original)
+    transition = await games.answer(game_id, first, "wrong")
+    assert transition.snapshot.bananza
+    async with database.sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(GameEventRecord).where(
+            GameEventRecord.game_id == game_id, GameEventRecord.kind == "bananza_activated",
+        )) == 1
+    for _ in range(20):
+        snapshot = await games.recover(game_id)
+        if snapshot.status == "finalized":
+            break
+        await games.progress_due(game_id, now=snapshot.progression_deadline
+                                 or snapshot.buzz_deadline)
+    assert snapshot.status == "finalized"
+    # Model a historical terminal game migrated with the conservative false default.
+    async with database.transaction() as session:
+        game = await session.get(GameRecord, game_id)
+        game.bananza = False
+    assert not (await games.recover(game_id)).bananza
+    assert not (await games.progress_due(game_id)).accepted
+    assert (await games.recover(game_id)).status == "finalized"
 
 
 async def test_packet_block_prevents_direct_assignment_without_partial_fallback(execution):

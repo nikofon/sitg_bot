@@ -1092,6 +1092,122 @@ async def flat_progress_until(database, games, game_id, player, predicate):
     pytest.fail("Flat game did not reach the requested state")
 
 
+async def test_bananza_native_actions_projection_and_durable_event(database_url):
+    database = Database(database_url)
+    try:
+        fixture, games, game_id = await flat_assigned_game(
+            database, correct_target=1, incorrect_target=1,
+        )
+        first, second, third = fixture.inputs
+        service = TelegramGameService(
+            database, rulesets=FLAT_RULESETS, content_adapters=FLAT_ADAPTERS,
+        )
+        view = await flat_progress_until(
+            database, games, game_id, first, lambda v: "buzz" in v["actions"],
+        )
+        round_id = view["question"]["round_id"]
+        for player in fixture.inputs:
+            assert (await act(service, player, game_id, "buzz", round_id=round_id))["accepted"]
+            assert (await act(
+                service, player, game_id, "answer", round_id=round_id, text="wrong",
+            ))["accepted"]
+        view = await service.view(first.telegram_user_id, game_id)
+        assert view["bananza"]
+        assert (await act(service, first, game_id, "buzz", round_id=round_id)) == {
+            "accepted": False, "reason": "already_attempted",
+        }
+        view = await flat_progress_until(
+            database, games, game_id, first,
+            lambda v: v["question"]["sequence"] == 2 and "buzz" in v["actions"],
+        )
+        frames = (await service.delivery(first.telegram_user_id, game_id))["events"]
+        activation = [e for e in frames if e["kind"] == "bananza_activated"]
+        assert len(activation) == 1
+        await service.record_delivery(first.telegram_user_id, game_id,
+                                      sequence=view["last_sequence"])
+        # Restarted projection and stale deadline retry retain the phase and cursor.
+        service = TelegramGameService(database, rulesets=FLAT_RULESETS,
+                                      content_adapters=FLAT_ADAPTERS)
+        assert (await service.view(first.telegram_user_id, game_id))["bananza"]
+        assert not (await games.progress_due(game_id)).accepted
+        round_id = view["question"]["round_id"]
+        await act(service, first, game_id, "buzz", round_id=round_id)
+        await act(service, first, game_id, "answer", round_id=round_id, text="Delivery answer 1")
+        delivery = await service.delivery(first.telegram_user_id, game_id)
+        assert [e["kind"] for e in delivery["events"]] == [
+            "player_buzzed", "answer_judged", "question_completed",
+        ]
+        assert delivery["events"][1]["parameters"]["count_delta"] == {
+            "correct": 0, "incorrect": 0,
+        }
+        assert delivery["view"]["participants"][0]["score"] == {"correct": 0, "incorrect": 1}
+        assert not delivery["view"]["question"]["attempts"][0]["competitive"]
+    finally:
+        await database.close()
+
+
+async def test_flat_question_score_protocol(database_url):
+    """Real wrong attempts stay open; compare changed and unchanged completions."""
+    database = Database(database_url)
+    try:
+        fixture, games, game_id = await flat_assigned_game(
+            database, correct_target=7, incorrect_target=3,
+        )
+        first, second, third = fixture.inputs
+        service = TelegramGameService(
+            database, rulesets=FLAT_RULESETS, content_adapters=FLAT_ADAPTERS,
+        )
+        await flat_progress_until(
+            database, games, game_id, first, lambda v: "buzz" in v["actions"],
+        )
+        for number in (1, 2):
+            snapshot = await games.recover(game_id)
+            assert snapshot.question.sequence == number
+            await service.record_delivery(
+                first.telegram_user_id, game_id, sequence=(
+                    await service.view(first.telegram_user_id, game_id)
+                )["last_sequence"],
+            )
+            await games.buzz(game_id, first.telegram_user_id)
+            wrong = await games.answer(game_id, first.telegram_user_id, "wrong")
+            assert wrong.snapshot.phase == "question"
+            frames = (await service.delivery(first.telegram_user_id, game_id))["events"]
+            assert [e["kind"] for e in frames] == [
+                "player_buzzed", "answer_judged", "answer_counts_updated",
+            ]
+            assert frames[-1]["parameters"]["incorrect_count"] == number
+            await games.buzz(game_id, second.telegram_user_id)
+            closed = await games.answer(
+                game_id, second.telegram_user_id, f"Delivery answer {number - 1}",
+            )
+            assert closed.snapshot.phase == "intermission"
+            assert [e["kind"] for e in closed.events][-2:] == [
+                "question_completed", "scoreboard",
+            ]
+            frames = (await service.delivery(first.telegram_user_id, game_id))["events"]
+            summary = frames[-1]
+            assert summary["kind"] == "scoreboard"
+            assert summary["parameters"]["reason"] == "question_completed"
+            assert summary["parameters"]["players"][0]["score"] == {
+                "correct": 0, "incorrect": number,
+            }
+            assert summary["parameters"]["players"][1]["score"] == {
+                "correct": number, "incorrect": 0,
+            }
+            await service.record_delivery(
+                first.telegram_user_id, game_id, sequence=summary["sequence"],
+            )
+            assert not (await service.delivery(first.telegram_user_id, game_id))["events"]
+            await games.advance(game_id)
+        snapshot = await games.recover(game_id)
+        assert snapshot.question.sequence == 3
+        unchanged = await games.progress_due(game_id, now=snapshot.buzz_deadline)
+        assert [e["kind"] for e in unchanged.events] == ["question_completed"]
+        assert third.telegram_user_id in snapshot.question.eligible_player_ids
+    finally:
+        await database.close()
+
+
 async def test_flat_delivery_projection_terminal_buzz_denial_and_appeal_recovery(database_url):
     database = Database(database_url)
     try:

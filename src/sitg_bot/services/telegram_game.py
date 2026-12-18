@@ -1063,6 +1063,7 @@ class TelegramGameService:
             "pausing_allowed": snapshot.settings.pausing_allowed,
             "question_fully_read_indication": snapshot.settings.question_fully_read_indication,
             "ruleset": snapshot.game_ruleset,
+            "bananza": snapshot.bananza,
             "ruleset_version": snapshot.game_ruleset_version,
             "locale": player.preferred_locale,
             "viewer_id": str(player.id),

@@ -1289,6 +1289,9 @@ class InteractiveConsole:
             print(f"\nQuestion fully announced; buzz timer starts in {delay:g}s")
         elif kind == "buzz_timer_started":
             print(f"\nBuzz timer started: {payload['seconds']:g}s")
+        elif kind == "bananza_activated":
+            print("\nBananza mode is activated! Everyone can continue playing and buzzing "
+                  "without affecting the final results.")
         elif kind == "scoreboard":
             print("\nScores:")
             for player in payload["players"]:
