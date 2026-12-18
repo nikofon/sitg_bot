@@ -1116,6 +1116,12 @@ a.secondary-button {
   min-width: 0;
 }
 
+/* Long sort labels (7o3x question-count orders) must not stretch the mobile grid. */
+.lobby-packet-filters select {
+  width: 100%;
+  min-width: 0;
+}
+
 .lobby-packet-access {
   justify-self: start;
   padding: 0.5rem 0.85rem;

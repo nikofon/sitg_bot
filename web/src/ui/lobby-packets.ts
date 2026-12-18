@@ -23,13 +23,21 @@ export function renderLobbyPackets(
   const loading = element("p", { role: "status", hidden: true }, i18n.t("common.loading"));
   const cards = new Map<string, { node: HTMLElement; update: (packet: LobbyPacket, added: boolean, allowed: boolean) => void }>();
   const normalize = (value: string): string => value.trim().toLocaleLowerCase(i18n.locale);
-  let sortMode: "default" | "fresh_zeroes_last" | "fresh" | "fresh_asc" | "name_asc" | "name_desc" | "year_asc" | "year_desc" = "fresh_zeroes_last";
-  // A lobby pins one ruleset, so freshness sort labels can be truthful: flat
-  // 7o3x packets order by whole-packet freshness (0/1), SI by fresh theme counts.
+  // A lobby pins one ruleset, so the freshness sort choices stay truthful: flat
+  // 7o3x offers four question-count orders (no theme-worded options), SI keeps
+  // its fresh-theme count orders.
   const isFlat = Object.prototype.hasOwnProperty.call(lobby.settings ?? {}, "correct_target");
-  const freshSortLabels = isFlat
-    ? { zeroes: "lobby.packet_sort_fresh_zeroes_last_flat", desc: "lobby.packet_sort_fresh_flat", asc: "lobby.packet_sort_fresh_asc_flat" } as const
-    : { zeroes: "lobby.packet_sort_fresh_zeroes_last", desc: "lobby.packet_sort_fresh", asc: "lobby.packet_sort_fresh_asc" } as const;
+  let sortMode: "default" | "fresh_zeroes_last" | "fresh" | "fresh_asc"
+    | "questions_desc_fresh_last" | "questions_desc" | "questions_asc_fresh_last" | "questions_asc"
+    | "name_asc" | "name_desc" | "year_asc" | "year_desc" =
+    isFlat ? "questions_desc_fresh_last" : "fresh_zeroes_last";
+  // A flat play unit is the whole packet, so whole-packet freshness is the
+  // authoritative 1/1 unit state (same definition the card renders); grouped
+  // orders put every played packet after every fresh packet before comparing
+  // whole-packet question counts.
+  const nonFreshLast = (packet: LobbyPacket): number =>
+    ((packet.fresh_play_unit_count ?? 0) === 1 && (packet.total_play_unit_count ?? 0) === 1)
+      ? 0 : 1;
   const inRange = (year: number | null, from?: string, to?: string): boolean =>
     (!from && !to) || (year !== null && (!from || year >= Number(from)) && (!to || year <= Number(to)));
   const matches = (packet: LobbyPacket): boolean => {
@@ -77,6 +85,24 @@ export function renderLobbyPackets(
       visible.sort((a, b) =>
         zeroFreshLast(a) - zeroFreshLast(b)
         || (a.fresh_play_unit_count ?? 0) - (b.fresh_play_unit_count ?? 0)
+        || byName(a, b));
+    } else if (sortMode === "questions_desc_fresh_last") {
+      visible.sort((a, b) =>
+        nonFreshLast(a) - nonFreshLast(b)
+        || (b.question_count ?? 0) - (a.question_count ?? 0)
+        || byName(a, b));
+    } else if (sortMode === "questions_desc") {
+      visible.sort((a, b) =>
+        (b.question_count ?? 0) - (a.question_count ?? 0)
+        || byName(a, b));
+    } else if (sortMode === "questions_asc_fresh_last") {
+      visible.sort((a, b) =>
+        nonFreshLast(a) - nonFreshLast(b)
+        || (a.question_count ?? 0) - (b.question_count ?? 0)
+        || byName(a, b));
+    } else if (sortMode === "questions_asc") {
+      visible.sort((a, b) =>
+        (a.question_count ?? 0) - (b.question_count ?? 0)
         || byName(a, b));
     } else if (sortMode === "name_asc") {
       visible.sort(byName);
@@ -212,9 +238,18 @@ export function renderLobbyPackets(
     });
     sort.append(
       element("option", { value: "default" }, i18n.t("lobby.packet_sort_default")),
-      element("option", { value: "fresh_zeroes_last", selected: true }, i18n.t(freshSortLabels.zeroes)),
-      element("option", { value: "fresh" }, i18n.t(freshSortLabels.desc)),
-      element("option", { value: "fresh_asc" }, i18n.t(freshSortLabels.asc)),
+      ...(isFlat
+        ? [
+          element("option", { value: "questions_desc_fresh_last", selected: true }, i18n.t("lobby.packet_sort_questions_desc_fresh_last")),
+          element("option", { value: "questions_desc" }, i18n.t("lobby.packet_sort_questions_desc")),
+          element("option", { value: "questions_asc_fresh_last" }, i18n.t("lobby.packet_sort_questions_asc_fresh_last")),
+          element("option", { value: "questions_asc" }, i18n.t("lobby.packet_sort_questions_asc")),
+        ]
+        : [
+          element("option", { value: "fresh_zeroes_last", selected: true }, i18n.t("lobby.packet_sort_fresh_zeroes_last")),
+          element("option", { value: "fresh" }, i18n.t("lobby.packet_sort_fresh")),
+          element("option", { value: "fresh_asc" }, i18n.t("lobby.packet_sort_fresh_asc")),
+        ]),
       element("option", { value: "name_asc" }, i18n.t("filters.name_asc")),
       element("option", { value: "name_desc" }, i18n.t("filters.name_desc")),
       element("option", { value: "year_asc" }, i18n.t("lobby.packet_sort_year_asc")),
