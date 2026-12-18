@@ -1187,15 +1187,14 @@ async def test_flat_question_number_is_its_own_ordered_value_free_message(locale
     assert "theme" not in text.lower()
 
 
-async def test_flat_question_number_headers_advance_and_never_delay_the_reveal(monkeypatch):
+async def test_flat_headers_advance_without_a_delay_when_none_is_configured(monkeypatch):
     clock = itertools.count(1.0)
     monkeypatch.setattr("sitg_bot.bot.game_delivery.time.monotonic", lambda: next(clock))
     bot, protocol, delivery = fixture(flat_view(locale="en"))
     protocol.events = [question_started_event(1, 1)]
     await delivery.sync(42, GAME)
     assert bot.send_message.await_args.args[1] == "Question №1"
-    # The engine spaces the reveal by message_delay; delivery must not add a
-    # second gate on every revealed token frame of the same question.
+    # Without a configured message delay the reveal frames are never gated.
     protocol.events.append(event(
         2, "question_token_revealed", round_id=ROUND, text="Part",
         revealed_token_count=1, total_token_count=2,
@@ -1225,6 +1224,70 @@ async def test_flat_question_number_headers_advance_and_never_delay_the_reveal(m
     await restarted.sync(42, GAME)
     assert bot.send_message.await_count == sent
     assert protocol.sequence == 5
+
+
+async def test_flat_late_header_delivery_still_spaces_the_first_reveal(monkeypatch):
+    """The visible header delay is measured from actual delivery, not the backend event."""
+    now = 1000.0
+    monkeypatch.setattr("sitg_bot.bot.game_delivery.time.time", lambda: now)
+    clock = itertools.count(1.0)
+    monkeypatch.setattr("sitg_bot.bot.game_delivery.time.monotonic", lambda: next(clock))
+    bot, protocol, delivery = fixture(flat_view(
+        locale="en",
+        timing_settings={"message_delay": 2.5, "question_token_delay": 0.6},
+    ))
+    protocol.events = [
+        question_started_event(1, 1),
+        event(
+            2, "question_token_revealed", round_id=ROUND, text="Part",
+            revealed_token_count=1, total_token_count=2,
+        ),
+        event(
+            3, "question_token_revealed", round_id=ROUND, text="Part two",
+            revealed_token_count=2, total_token_count=2,
+        ),
+    ]
+    # A flood wait postpones the header far past the backend reveal deadline.
+    bot.send_message.side_effect = TelegramRetryAfter(
+        method=SendMessage(chat_id=42, text="x"), message="flood", retry_after=5
+    )
+    with pytest.raises(RetryableDeliveryError):
+        await delivery({"recipient_telegram_user_id": 42, "game_id": GAME})
+    assert protocol.sequence == 0 and "_flow_delays" not in protocol.messages
+    assert bot.send_message.await_count == 1  # the refused attempt only
+    now += 5.0
+    bot.send_message.side_effect = None
+    bot.send_message.return_value = SimpleNamespace(message_id=200)
+    # The header is delivered now, so the already queued reveals must wait the full
+    # configured delay from THIS delivery instead of leaking the question early.
+    with pytest.raises(RetryableDeliveryError):
+        await delivery.sync(42, GAME)
+    assert protocol.sequence == 1
+    assert bot.send_message.await_count == 2
+    assert bot.send_message.await_args.args[1] == "Question №1"
+    gate = protocol.messages["_flow_delays"]["question_token_revealed"]
+    assert gate["sequence"] == 1 and gate["until"] == 1005.0 + 2.5
+    # Nothing is revealed before that deadline, and the gate survives a restart.
+    now += 2.4
+    restarted = GameDelivery(bot, LocalizationService(), protocol, None)
+    with pytest.raises(RetryableDeliveryError):
+        await restarted.sync(42, GAME)
+    assert protocol.sequence == 1
+    assert bot.send_message.await_count == 2
+    now = 1008.0
+    await restarted.sync(42, GAME)
+    assert protocol.sequence == 3
+    # The queued token frames collapse into ONE question message after the header.
+    assert bot.send_message.await_count == 3
+    assert bot.send_message.await_args.args[1] == "Part two ✅"
+    assert protocol.messages["screen"]["round_id"] == ROUND
+    # A later frame of the same question is never re-delayed by the expired gate.
+    protocol.events.append(event(
+        4, "question_token_revealed", round_id=ROUND, text="Part two more",
+        revealed_token_count=2, total_token_count=2,
+    ))
+    await restarted.sync(42, GAME)
+    assert protocol.sequence == 4
 
 
 async def test_si_beginning_keeps_its_single_start_message_and_theme_list():

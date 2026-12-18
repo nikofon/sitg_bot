@@ -229,13 +229,16 @@ activated default registries (`registries.py`), matching every other consumer. F
   the answer, commentary and accepted answers only after completion, plus the counters
   message.
 - Flat message spacing: `FLAT_FLOW_DELAYS` measures `game_started → question_started`
-  with `message_delay` and `question_completed → question_started`/`game_completed` with
-  `between_questions_delay` from actual Telegram delivery time. The numbered header is
-  spaced from its own question routine by the gameflow instead: `_start_next_round`
-  emits `question_started` alone and reuses progression stage `question_reveal_start`
-  with a persisted `message_delay` deadline, so the reveal, buzz and answer deadlines
-  only start after that delay and no per-token delivery delay is added. With
-  `message_delay` of zero the header and the first reveal stay in one transition.
+  with `message_delay`, `question_completed → question_started`/`game_completed` with
+  `between_questions_delay`, and `question_started → question_token_revealed` with
+  `message_delay`, all from actual Telegram delivery time. The numbered header is therefore
+  spaced from its own question routine twice over: the gameflow emits `question_started`
+  alone and reuses progression stage `question_reveal_start` with a persisted
+  `message_delay` deadline, so the reveal, buzz and answer deadlines only start after it and
+  never expire unseen, while the delivery-relative gate keeps the visible spacing correct
+  when a header send is flood-waited, retried or restarted after that backend deadline.
+  The gate expires once, so later token frames of the same question are never re-delayed,
+  and with `message_delay` of zero the header and the first reveal stay in one transition.
   All-terminal remaining questions still render with the ordinary backend reveal/buzz
   timings.
 

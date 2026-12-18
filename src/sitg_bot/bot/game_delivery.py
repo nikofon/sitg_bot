@@ -63,12 +63,17 @@ FLOW_DELAYS = {
 # Flat 7o3x shares the durable timing machinery but has no theme/cost stages:
 # the start message is spaced from the first question by message_delay, and
 # every question completion (including the last) uses between_questions_delay.
-# The numbered question header is spaced from its own reveal routine by the
-# gameflow (progression stage question_reveal_start), not by this table, so no
-# per-token delivery delay is added here.
+# The numbered question header is spaced from its own reveal routine twice: the
+# gameflow holds the reveal (and therefore the buzz/answer deadlines) for
+# message_delay after the header event, and the delivery-relative gate below keeps
+# the visible spacing correct when that header send is flood-waited, retried or
+# restarted after the backend deadline. The gate expires once, so later token
+# frames of the same question are never re-delayed.
 FLAT_FLOW_DELAYS = {
     "ready_countdown": {"game_started": "ready_delay"},
     "game_started": {"question_started": "message_delay"},
+    # Measured from the actual "Question №N" delivery, not from the backend event.
+    "question_started": {"question_token_revealed": "message_delay"},
     "question_completed": {
         "question_started": "between_questions_delay",
         "game_completed": "between_questions_delay",
