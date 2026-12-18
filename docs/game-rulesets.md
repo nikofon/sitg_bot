@@ -152,6 +152,24 @@ and execution tests additionally cover explicit same-version registry injection.
   participants: only future buzz eligibility changes, not audience presence, appeal rights,
   electorate membership, results or rating participation. Reconnection does not clear outcomes.
 
+When every actual game player (including disconnected competitors, excluding observers/Chairs)
+has a competitive won/lost outcome, **Bananza** activates automatically. It is a persisted,
+one-way continuation phase, not another tournament setting. All active, joined players regain
+buzz eligibility, subject to the normal once-per-question, reveal, pause and accepted-buzz
+rules. Remaining packet questions continue with ordinary deadlines; competitive terminal
+outcomes alone never end the packet. A localized notice explains that everyone can keep
+playing without affecting the final results.
+
+Bananza attempts retain judgments, content history and exposure, but persist
+`competitive=false` and zero official ledger deltas. Official counters, winner order, results
+and ratings exclude them permanently. Appeals still recalculate competitive answer facts
+without replay, even after activation; this may change official outcomes but never unsets
+Bananza or promotes a later practice answer into competition. Practice-answer appeals can
+correct/neutralize practice history without changing official results. Migration
+`0026_bananza_continuation` adds `games.bananza` (historical default false) and
+`answer_attempts.competitive` (historical default true). Reads never activate continuation or
+reopen finished historical games.
+
 Every selected question uses ordinary reveal and close deadlines, even when nobody can buzz.
 There are no theme/value announcements or synthetic SI points. After countdown, `message_delay`
 precedes the first question; each question then emits its ordered number header and waits
@@ -193,9 +211,14 @@ Backend projections for later surfaces:
 - Flat start emits `game_started` then `question_started` (round/sequence), reusing shared
   token, buzz, judgment and close events. No SI theme or cost events are emitted. A positive
   `message_delay` makes `question_started` its own transition before the reveal events.
-- Flat `answer_judged` supplies `count_delta` instead of `score_delta`, followed by
-  `answer_counts_updated`. Appeal corrections include counter deltas and explicit neutralization;
-  attempt snapshots expose `neutralized`. Finalized events include ruleset key/version.
+- Flat `answer_judged` supplies `count_delta` instead of `score_delta` and its `competitive`
+  scope. Competitive attempts are followed by `answer_counts_updated`; practice attempts have
+  zero deltas and no competitive-counter update. A changed-score question emits one immutable
+  `scoreboard` (`reason=question_completed`) immediately after `question_completed`, including
+  actual correct/incorrect counters, even though its SI scalar delta is zero. Unchanged questions
+  (including practice-only questions) emit no automatic scoreboard. Appeal corrections include
+  counter deltas and explicit neutralization; attempt snapshots expose `neutralized` and
+  `competitive`, and game snapshots expose `bananza`. Finalized events include ruleset key/version.
 
 This backend is not user-facing activation or flat Telegram-delivery acceptance. Consumers
 must render counter pairs/terminal spectators and handle the flat events before registration.

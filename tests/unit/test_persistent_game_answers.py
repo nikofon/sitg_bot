@@ -114,7 +114,7 @@ async def test_attempt_judges_patterns_without_expanding_answers(
         _placement=AsyncMock(return_value=SimpleNamespace(value=10)),
         _ruleset=AsyncMock(return_value=SIGameRuleset()),
         _settings=lambda _: GameSettings(), _is_flat=lambda _: False,
-        _event=AsyncMock(return_value={}), _close_round=AsyncMock(return_value={}),
+        _event=AsyncMock(return_value={}), _close_round=AsyncMock(return_value=[]),
     )
 
     await PersistentGameService._record_attempt(
@@ -178,7 +178,7 @@ async def test_theme_completes_only_after_its_last_question(values) -> None:
                 service._placement.return_value = SimpleNamespace(**row)
                 before = datetime.now(UTC)
 
-                event = await service._close_round(session, game, "buzz_timeout")
+                events = await service._close_round(session, game, "buzz_timeout")
 
                 last_question = row["position"] == len(values)
                 assert game.progression_stage == (
@@ -189,6 +189,6 @@ async def test_theme_completes_only_after_its_last_question(values) -> None:
                 assert before + delay <= game.progression_deadline <= datetime.now(UTC) + delay
                 assert round_record.status == "completed"
                 assert game.phase == "intermission"
-                assert event["kind"] == "question_completed"
+                assert events == [{"kind": "question_completed"}]
     finally:
         engine.dispose()

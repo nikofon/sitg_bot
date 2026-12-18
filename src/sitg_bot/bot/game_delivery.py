@@ -74,6 +74,12 @@ FLAT_FLOW_DELAYS = {
     "game_started": {"question_started": "message_delay"},
     # Measured from the actual "Question №N" delivery, not from the backend event.
     "question_started": {"question_token_revealed": "message_delay"},
+    "bananza_activated": {
+        kind: "message_delay" for kind in (
+            "question_started", "question_token_revealed", "player_buzzed", "answer_judged",
+            "question_completed", "scoreboard", "game_completed", "game_finalized",
+        )
+    },
     "question_completed": {
         "question_started": "between_questions_delay",
         "game_completed": "between_questions_delay",
@@ -489,7 +495,12 @@ class GameDelivery:
                         )
                     ),
                 )
-            await self._render_counts(chat, game, messages, view)
+            # Verdicts/outcome notices are immediate. Automatic score summaries
+            # are immutable scoreboard events emitted only after question close.
+        elif kind == "bananza_activated":
+            await self._send(
+                chat, game, messages, key, MessageModel(t("flow.bananza_activated")),
+            )
         elif kind == "question_completed":
             await self._question(
                 chat, game, messages, round_id, question_text(params["text"], True)
@@ -583,6 +594,11 @@ class GameDelivery:
                 ),
             )
         elif kind == "appeal_score_corrected":
+            if view.get("ruleset") == FLAT_RULESET and not any(
+                row.get("correct_delta", 0) or row.get("incorrect_delta", 0)
+                for row in params.get("corrections", ())
+            ):
+                return  # Practice-history corrections do not change official scores.
             if view["status"] in {"completed", "finalized"}:
                 await self._send(
                     chat,
