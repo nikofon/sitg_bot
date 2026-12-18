@@ -83,9 +83,12 @@ player **Packets** button) lists every packet assigned to the tournament that th
 participant may discover, mirroring the lobby packet cards (metadata, fresh/total themes,
 playability) plus a **View in library** action gated by the library viewing rules and
 **Block/Unblock** controls. The window offers the same lobby packet search and filters
-(title, authors, inclusive packet-year and publication-year ranges, sorting by fresh-theme
-count, name, or packet year — with unknown years last — and reset); they persist per session
-like other route filters.
+(title, authors, inclusive packet-year and publication-year ranges, sorting, and reset);
+they persist per session like other route filters. SI windows sort by fresh-theme count;
+flat `7o3x` windows replace those theme-worded choices with four whole-packet question-count
+orders: most questions first with all played packets last (default), most first regardless
+of freshness, fewest first with played packets last, and fewest first regardless of
+freshness; name and packet year — with unknown years last — remain available in both.
 Lobby packet cards carry the same block controls. Blocking is
 player-scoped and global across tournaments: fresh-content computation treats every theme
 and question of a blocked packet as burnt without writing exposure claims, while library
@@ -172,8 +175,12 @@ theme counters. The same fields appear on ongoing-lobby cards and
 descriptors: flat lobbies expose only the win/loss targets and applicable shared
 player/timing settings, and the backend rejects SI-only parameters regardless of UI. Selected cards
 come first. Text and inclusive packet/publication year filters survive refresh, and a sort
-control reorders cards by fresh-theme count (both directions, plus zero-fresh last), name,
-or packet year (unknown years last).
+control reorders cards by name or packet year (unknown years last) plus, for SI lobbies,
+fresh-theme count (both directions, plus zero-fresh last). Flat 7o3x lobbies replace the
+theme-worded choices with four whole-packet question-count orders: most questions first
+with all played packets last (default), most first regardless of freshness, fewest first
+with played packets last, and fewest first regardless of freshness; grouped orders keep
+every played packet after every fresh packet, and equal counts fall back to name.
 Mutations use current capabilities and versions. Actions, ordered lobby events, and periodic
 reconciliation refresh data in the background. Packet cards update in place, preserving
 filters, sorting, focus, and the visible packet's scroll position where possible. Membership,

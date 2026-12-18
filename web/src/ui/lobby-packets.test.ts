@@ -210,6 +210,12 @@ describe("renderLobbyPackets flat 7o3x packets", () => {
       { packet_id: "f2", name: "Flat Two", year: 2020, published_at: "2024-01-01T00:00:00Z",
         lead_author: "B", authors: ["B"], fresh_play_unit_count: 0, total_play_unit_count: 1,
         playable_for_all: true, content_schema: "7o3x.packet.v1", question_count: 10 },
+      { packet_id: "f3", name: "Flat Three", year: 2019, published_at: "2023-01-01T00:00:00Z",
+        lead_author: "C", authors: ["C"], fresh_play_unit_count: 0, total_play_unit_count: 1,
+        playable_for_all: true, content_schema: "7o3x.packet.v1", question_count: 14 },
+      { packet_id: "f4", name: "Flat Four", year: 2018, published_at: "2022-01-01T00:00:00Z",
+        lead_author: "D", authors: ["D"], fresh_play_unit_count: 1, total_play_unit_count: 1,
+        playable_for_all: true, content_schema: "7o3x.packet.v1", question_count: 13 },
     ],
     available_actions: ["packet_select"],
   } as unknown as LobbyResource;
@@ -226,11 +232,52 @@ describe("renderLobbyPackets flat 7o3x packets", () => {
     expect(two.textContent).toContain("Already played");
   });
 
-  it("uses truthful whole-packet freshness sort labels", () => {
+  it("offers exactly four question-count sort choices without theme-worded options", () => {
     const root = renderLobbyPackets(flatLobby, new I18n("en"), {}, true, vi.fn()).element;
     const sort = root.querySelector<HTMLSelectElement>("select[aria-label='Sort packets']")!;
+    expect(Array.from(sort.options, (option) => option.value)).toEqual([
+      "default",
+      "questions_desc_fresh_last", "questions_desc",
+      "questions_asc_fresh_last", "questions_asc",
+      "name_asc", "name_desc", "year_asc", "year_desc",
+    ]);
     const labels = Array.from(sort.options, (option) => option.textContent ?? "");
-    expect(labels.some((label) => label.includes("Whole-fresh"))).toBe(true);
-    expect(labels.some((label) => label.includes("Fresh themes"))).toBe(false);
+    expect(labels.some((label) => label.toLowerCase().includes("theme"))).toBe(false);
+    expect(labels.some((label) => label.includes("Whole-fresh"))).toBe(false);
+    expect(sort.value).toBe("questions_desc_fresh_last");
+  });
+
+  it("sorts by whole-packet question count with played packets last by default", () => {
+    const root = renderLobbyPackets(flatLobby, new I18n("en"), {}, true, vi.fn()).element;
+    const ids = (): string[] => Array.from(root.querySelectorAll("[data-packet-id]"),
+      (node) => (node as HTMLElement).dataset.packetId ?? "");
+    // Fresh first descending (f4=13, f1=12), then played descending (f3=14, f2=10).
+    expect(ids()).toEqual(["f4", "f1", "f3", "f2"]);
+
+    const sort = root.querySelector<HTMLSelectElement>("select[aria-label='Sort packets']")!;
+    sort.value = "questions_desc";
+    sort.dispatchEvent(new Event("change", { bubbles: true }));
+    // Freshness ignored: global descending count.
+    expect(ids()).toEqual(["f3", "f4", "f1", "f2"]);
+
+    sort.value = "questions_asc_fresh_last";
+    sort.dispatchEvent(new Event("change", { bubbles: true }));
+    // Fresh first ascending (f1=12, f4=13), then played ascending (f2=10, f3=14).
+    expect(ids()).toEqual(["f1", "f4", "f2", "f3"]);
+
+    sort.value = "questions_asc";
+    sort.dispatchEvent(new Event("change", { bubbles: true }));
+    // Freshness ignored: global ascending count.
+    expect(ids()).toEqual(["f2", "f1", "f4", "f3"]);
+  });
+
+  it("keeps SI fresh-theme sort choices and semantics unchanged", () => {
+    const root = renderLobbyPackets(lobby, new I18n("en"), {}, true, vi.fn()).element;
+    const sort = root.querySelector<HTMLSelectElement>("select[aria-label='Sort packets']")!;
+    expect(Array.from(sort.options, (option) => option.value)).toEqual([
+      "default", "fresh_zeroes_last", "fresh", "fresh_asc",
+      "name_asc", "name_desc", "year_asc", "year_desc",
+    ]);
+    expect(sort.value).toBe("fresh_zeroes_last");
   });
 });
