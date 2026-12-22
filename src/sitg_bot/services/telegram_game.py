@@ -10,6 +10,7 @@ from sqlalchemy import func, or_, select
 from sitg_bot.application.contracts import GameActOperation
 from sitg_bot.domain.game_action_reasons import game_action_reason
 from sitg_bot.domain.game_deadlines import FINISHED_GAME_CLOSURE_TIMEOUT
+from sitg_bot.services.game_delivery_timing import TIMED_DELIVERY_EVENTS, sync_delivery_deadline
 from sitg_bot.services.persistent_game import PersistentGameService
 from sitg_bot.services.reliable_delivery import TransactionalOutbox
 from sitg_bot.services.trust import TrustService
@@ -623,6 +624,18 @@ class TelegramGameService:
             if key is not None:
                 cursor.messages = {**(cursor.messages or {}), key: value}
             if sequence is not None:
+                timing = (cursor.messages or {}).get("_delivery_timing", {})
+                if timing.get("enabled") and sequence > timing.get("sequence", 0):
+                    event = await session.scalar(select(GameEventRecord).where(
+                        GameEventRecord.game_id == game_id, GameEventRecord.sequence == sequence,
+                    ))
+                    if event is not None and event.kind in TIMED_DELIVERY_EVENTS:
+                        cursor.messages = {**cursor.messages, "_delivery_timing": {
+                            "enabled": True,
+                            "sequence": sequence,
+                            "delivered_at": datetime.now(UTC).isoformat(),
+                        }}
+                        await sync_delivery_deadline(session, game)
                 cursor.flow_sequence = max(cursor.flow_sequence, sequence)
 
     async def disconnect(self, telegram_user_id: int, game_id: UUID):

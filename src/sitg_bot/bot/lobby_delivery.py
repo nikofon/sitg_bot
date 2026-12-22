@@ -270,13 +270,13 @@ def packet_draft_status_delivery_handler(
 async def run_outbox_consumer(consumer: RemoteOutboxConsumer) -> None:
     while True:
         try:
-            delivered = await consumer.run_once(limit=20)
+            await consumer.run_once(limit=20)
         except asyncio.CancelledError:
             raise
         except Exception:
             await asyncio.sleep(2)
         else:
-            await asyncio.sleep(0.1 if delivered else 1)
+            await asyncio.sleep(0.1)
 
 
 def lobby_notice_delivery_handler(

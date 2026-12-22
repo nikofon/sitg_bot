@@ -331,11 +331,11 @@ async def test_cost_delay_starts_after_slow_telegram_send(monkeypatch):
     assert bot.send_message.await_count == 2
 
 
-async def test_outbox_delivery_stops_at_its_sequence_and_coalesces_reveal_backlog(monkeypatch):
+async def test_outbox_preserves_each_reveal_frame_and_fractional_spacing(monkeypatch):
     now = 1000.0
     monkeypatch.setattr("sitg_bot.bot.game_delivery.time.time", lambda: now)
     bot, protocol, delivery = fixture(view(
-        timing_settings={"question_cost_announcement_delay": 1},
+        timing_settings={"question_cost_announcement_delay": 1, "question_token_delay": 0.6},
     ))
     protocol.events = [
         event(1, "question_cost_announced", round_id=ROUND, theme="Theme", value=10),
@@ -349,8 +349,16 @@ async def test_outbox_delivery_stops_at_its_sequence_and_coalesces_reveal_backlo
         await delivery({**payload, "sequence": 2})
     now += 1
     await delivery({**payload, "sequence": 2})
+    assert protocol.sequence == 2
+    assert bot.send_message.await_args.args[1] == "First"
+    with pytest.raises(RetryableDeliveryError) as error:
+        await delivery({**payload, "sequence": 3})
+    assert error.value.retry_after_seconds == pytest.approx(0.6)
+    now += 0.6
+    restarted = GameDelivery(bot, LocalizationService(), protocol, None)
+    await restarted({**payload, "sequence": 3})
     assert protocol.sequence == 3
-    assert bot.send_message.await_args.args[1] == "First second"
+    assert bot.edit_message_text.await_args.args[0] == "First second"
     assert bot.send_message.await_count == 2
 
 
@@ -719,7 +727,7 @@ async def test_answer_verdicts(timed_out, correct, expected):
     assert bot.send_message.await_args.args[1] == expected
 
 
-async def test_reveal_coalesces_only_before_boundaries_and_restart_reuses_question():
+async def test_reveals_are_not_merged_and_restart_reuses_question():
     bot, protocol, delivery = fixture()
     protocol.events = [
         event(1, "question_token_revealed", round_id=ROUND, text="One"),
@@ -727,7 +735,8 @@ async def test_reveal_coalesces_only_before_boundaries_and_restart_reuses_questi
     ]
     await delivery.sync(42, GAME)
     assert bot.send_message.await_count == 1
-    assert bot.send_message.await_args.args[1] == "One two"
+    assert bot.send_message.await_args.args[1] == "One"
+    assert bot.edit_message_text.await_args.args[0] == "One two"
     protocol.events += [event(3, "player_buzzed", round_id=ROUND, mine=False, name="Other <b>")]
     restarted = GameDelivery(bot, LocalizationService(), protocol, None, "test_bot")
     await restarted.sync(42, GAME)
@@ -735,7 +744,7 @@ async def test_reveal_coalesces_only_before_boundaries_and_restart_reuses_questi
     assert bot.send_message.await_args.args[1] == "Other &lt;b&gt; отбился!"
     assert bot.edit_message_text.await_args.args[0] == "Вопрос скрыт"
     await restarted.sync(42, GAME)
-    assert bot.edit_message_text.await_count == 1
+    assert bot.edit_message_text.await_count == 2
     assert bot.send_message.await_count == 2
 
 

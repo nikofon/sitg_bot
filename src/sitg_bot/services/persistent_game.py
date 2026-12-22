@@ -31,6 +31,7 @@ from sitg_bot.domain.rating import (
     confidence_model,
     pairwise_rating_deltas,
 )
+from sitg_bot.services.game_delivery_timing import sync_delivery_deadline
 from sitg_bot.services.reliable_delivery import TransactionalOutbox
 from sitg_bot.services.tournaments import TournamentService
 from sitg_bot.storage.database import Database
@@ -1150,7 +1151,12 @@ class PersistentGameService:
             self._require(game.question_token_index > 0, "Question text has not started")
             if game.accepted_buzzer_id is not None:
                 return Transition(False, (), await self._snapshot(session, game))
-            if game.buzz_deadline is not None and datetime.now(UTC) >= game.buzz_deadline:
+            waiting_delivery = await sync_delivery_deadline(session, game)
+            if (
+                not waiting_delivery
+                and game.buzz_deadline is not None
+                and datetime.now(UTC) >= game.buzz_deadline
+            ):
                 event = await self._close_round(session, game, "buzz_timeout")
                 self._bump(game)
                 await session.flush()
@@ -1187,7 +1193,10 @@ class PersistentGameService:
             )
             if game.buzz_deadline is not None:
                 timeout = Decimal(str(self._settings(game).buzz_timeout))
-                remaining = Decimal(str(max(0.0, (game.buzz_deadline - now).total_seconds())))
+                remaining = (
+                    timeout if waiting_delivery else
+                    Decimal(str(max(0.0, (game.buzz_deadline - now).total_seconds())))
+                )
                 state.buzz_time_remaining_fraction = (
                     min(Decimal(1), remaining / timeout) if timeout > 0 else Decimal(0)
                 )
@@ -1214,7 +1223,11 @@ class PersistentGameService:
                 game.accepted_buzzer_id == participant.id,
                 "Only the accepted buzzer may answer",
             )
-            timed_out = bool(game.answer_deadline and datetime.now(UTC) >= game.answer_deadline)
+            waiting_delivery = await sync_delivery_deadline(session, game)
+            timed_out = bool(
+                not waiting_delivery
+                and game.answer_deadline and datetime.now(UTC) >= game.answer_deadline
+            )
             events = await self._record_attempt(
                 session,
                 game,
@@ -1718,6 +1731,8 @@ class PersistentGameService:
             game = await self._locked_game(session, game_id)
             self._require(game.status == "active" and game.phase == "question", "No question")
             now = datetime.now(UTC)
+            if await sync_delivery_deadline(session, game):
+                return Transition(False, (), await self._snapshot(session, game))
             if game.accepted_buzzer_id and game.answer_deadline and now >= game.answer_deadline:
                 participant = await session.get(GameParticipantRecord, game.accepted_buzzer_id)
                 assert participant is not None
@@ -1769,7 +1784,10 @@ class PersistentGameService:
                 events = await self._finish_early_game(
                     session, game, reason="paused_game_inactivity_timeout", abandoned=False,
                 )
-            elif game.status != "active" or game.paused:
+            elif (
+                game.status != "active" or game.paused
+                or await sync_delivery_deadline(session, game)
+            ):
                 return Transition(False, (), await self._snapshot(session, game))
             elif (
                 game.phase in {"countdown", "intermission"}

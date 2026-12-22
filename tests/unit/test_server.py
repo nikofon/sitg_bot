@@ -49,6 +49,36 @@ def test_server_rejects_invalid_poll_interval() -> None:
         ConsoleApplicationServer(object(), poll_interval=0)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("seconds", [None, 0, 0.125, 1, 86_400])
+async def test_outbox_retry_accepts_precise_delays(seconds):
+    server = ConsoleApplicationServer(object())
+    server.outbox.reject = AsyncMock()
+    event_id, lease_token = UUID(int=1), UUID(int=2)
+    await server._dispatch(
+        SimpleNamespace(adapter_session=SimpleNamespace(channel="telegram_bot")),
+        "outbox.reject", {
+            "event_id": str(event_id), "lease_token": str(lease_token), "error": "Wait",
+            "retry_after_seconds": seconds,
+        },
+    )
+    server.outbox.reject.assert_awaited_once_with(
+        event_id, lease_token, "Wait", terminal=False,
+        retry_after=None if seconds is None else timedelta(seconds=seconds),
+    )
+
+
+@pytest.mark.parametrize("seconds", [True, -0.1, "0.6", float("nan"), float("inf"), 86_401])
+async def test_outbox_retry_rejects_invalid_delays(seconds):
+    server = ConsoleApplicationServer(object())
+    server.outbox.reject = AsyncMock()
+    with pytest.raises(ValueError, match="retry_after_seconds"):
+        await server._dispatch(
+            SimpleNamespace(adapter_session=SimpleNamespace(channel="telegram_bot")),
+            "outbox.reject", {"retry_after_seconds": seconds},
+        )
+    server.outbox.reject.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     "failure",
     [

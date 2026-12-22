@@ -3,7 +3,6 @@
 import asyncio
 import hashlib
 import html
-import math
 import time
 from collections import defaultdict
 
@@ -63,7 +62,6 @@ class GameDelivery:
         self.references = references
         self.bot_username = bot_username
         self.locks = defaultdict(asyncio.Lock)
-        self.last_edit = {}
 
     async def record(self, chat_id, game_id, **values):
         return await self.protocol.request(
@@ -183,6 +181,10 @@ class GameDelivery:
                 if delivery["skip"]:
                     return
                 view, messages = delivery["view"], delivery["messages"]
+                if not messages.get("_delivery_timing", {}).get("enabled"):
+                    timing = {"enabled": True}
+                    await self.record(chat, game, key="_delivery_timing", value=timing)
+                    messages["_delivery_timing"] = timing
                 view["bot_username"] = self.bot_username
                 events = delivery["events"]
                 index = 0
@@ -196,28 +198,31 @@ class GameDelivery:
                     remaining = timing.get("until", 0) - time.time()
                     if event["sequence"] > timing.get("sequence", 0) and remaining > 0:
                         raise RetryableDeliveryError(
-                            "Game message delay", retry_after_seconds=math.ceil(remaining)
+                            "Game message delay", retry_after_seconds=remaining
                         )
                     pause = messages.get("_appeal_delay", {})
                     remaining = pause.get("until", 0) - time.time()
                     if event["sequence"] > pause.get("sequence", 0) and remaining > 0:
                         raise RetryableDeliveryError(
-                            "Appeal message delay", retry_after_seconds=math.ceil(remaining)
+                            "Appeal message delay", retry_after_seconds=remaining
                         )
-                    # Collapse only consecutive reveal frames; never cross a buzz,
-                    # verdict, question cost, completion or other lifecycle boundary.
+                    # Preserve every reveal frame. Only discard stale frames when
+                    # a buzz has already stopped reading and the question must hide.
                     if event["kind"] == "question_token_revealed":
+                        last_reveal = index
                         while (
-                            index + 1 < len(events)
-                            and events[index + 1]["kind"] == "question_token_revealed"
-                            and events[index + 1]["parameters"].get("round_id")
+                            last_reveal + 1 < len(events)
+                            and events[last_reveal + 1]["kind"] == "question_token_revealed"
+                            and events[last_reveal + 1]["parameters"].get("round_id")
                             == event["parameters"].get("round_id")
                         ):
-                            index += 1
-                            event = events[index]
-                        if index + 1 < len(events) and events[index + 1]["kind"] == "player_buzzed":
-                            await self.record(chat, game, sequence=event["sequence"])
-                            index += 1
+                            last_reveal += 1
+                        if (
+                            last_reveal + 1 < len(events)
+                            and events[last_reveal + 1]["kind"] == "player_buzzed"
+                        ):
+                            await self.record(chat, game, sequence=events[last_reveal]["sequence"])
+                            index = last_reveal + 1
                             continue
                     await self._event(chat, str(game), messages, view, event)
                     await self._record_delays(chat, game, messages, view, event)
@@ -353,8 +358,6 @@ class GameDelivery:
                 MessageModel(t("flow.cost", theme=params["theme"], value=params["value"])),
             )
         elif kind == "question_token_revealed":
-            if time.monotonic() - self.last_edit.get(chat, 0) < 0.8:
-                raise RetryableDeliveryError("Coalesced reveal", retry_after_seconds=1)
             await self._question(
                 chat, game, messages, round_id,
                 question_text(
@@ -363,7 +366,6 @@ class GameDelivery:
                     and params.get("revealed_token_count", 0) >= params["total_token_count"],
                 ),
             )
-            self.last_edit[chat] = time.monotonic()
         elif kind == "player_buzzed":
             await self._question(chat, game, messages, round_id, t("flow.hidden"))
             if params.get("mine"):
@@ -537,7 +539,7 @@ class GameDelivery:
                 )
                 if remaining > 0:
                     raise RetryableDeliveryError(
-                        "Reconnection question cost delay", retry_after_seconds=math.ceil(remaining)
+                        "Reconnection question cost delay", retry_after_seconds=remaining
                     )
                 await self._question(
                     chat,

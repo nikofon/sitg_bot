@@ -148,7 +148,7 @@ class PlatformAdministratorRecord(Base, TimestampMixin):
 
 
 class TelegramGameViewRecord(Base):
-    """Recoverable Telegram presentation cursor, independent of domain timing."""
+    """Recoverable Telegram presentation cursor and live delivery receipts."""
 
     __tablename__ = "telegram_game_views"
     game_id: Mapped[UUID] = mapped_column(ForeignKey("games.id"), primary_key=True)

@@ -134,6 +134,12 @@ SI play follows this flow:
 7. After the final theme, the host calculates places and results. Appeals may delay
    final settlement under the tournament's snapshotted policies.
 
+Live Telegram delivery confirms each question reveal before the host schedules the
+next chunk. The shared buzz window follows the last active player's full reveal;
+the answer window follows delivery of the accepted buzzer's prompt. Receipts survive
+restarts and retries do not restart a window. Observers and terminal delivery failures
+do not block progression. Games without a live Telegram adapter retain server-driven timing.
+
 SI uses a logical theme as its play unit and claims both that theme and every logical
 question it contains. A player cannot play a unit that overlaps a reserved or burnt
 claim across their complete bot history. Corrections, packet revisions, and assignment

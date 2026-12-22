@@ -5,6 +5,7 @@ import binascii
 import hmac
 import json
 import logging
+import math
 import os
 from contextlib import suppress
 from dataclasses import asdict, dataclass, is_dataclass
@@ -446,17 +447,15 @@ class ConsoleApplicationServer:
             if not isinstance(terminal, bool):
                 raise ValueError("terminal must be true or false")
             retry_after_seconds = params.get("retry_after_seconds")
+            if retry_after_seconds is not None and (
+                isinstance(retry_after_seconds, bool)
+                or not isinstance(retry_after_seconds, (int, float))
+                or not math.isfinite(retry_after_seconds)
+                or not 0 <= retry_after_seconds <= 86_400
+            ):
+                raise ValueError("retry_after_seconds must be a finite number between 0 and 86400")
             retry_after = (
-                timedelta(
-                    seconds=self._integer(
-                        params,
-                        "retry_after_seconds",
-                        minimum=0,
-                        maximum=86_400,
-                    )
-                )
-                if retry_after_seconds is not None
-                else None
+                timedelta(seconds=retry_after_seconds) if retry_after_seconds is not None else None
             )
             await self.outbox.reject(
                 self._uuid(params, "event_id"),
