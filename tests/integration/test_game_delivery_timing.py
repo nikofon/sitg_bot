@@ -1,5 +1,6 @@
 """Exercise real delivery receipts and gameplay deadlines with a controlled clock."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -10,8 +11,10 @@ from sqlalchemy import select
 from test_telegram_gameplay_integration import act, assigned_game
 from test_telegram_gameplay_integration import database_url as database_url
 
+from sitg_bot.application.protocol import ApplicationProtocolClient
 from sitg_bot.bot.game_delivery import GameDelivery
 from sitg_bot.bot.i18n import LocalizationService
+from sitg_bot.server import ConsoleApplicationServer
 from sitg_bot.services.persistent_game import PersistentGameService
 from sitg_bot.services.telegram_game import TelegramGameService
 from sitg_bot.storage.database import Database
@@ -20,7 +23,9 @@ from sitg_bot.storage.models import GameRecord, OutboxEventRecord, TelegramGameV
 pytestmark = pytest.mark.integration
 
 
-async def reading_game(database, monkeypatch, *, instantaneous=False):
+async def reading_game(
+    database, monkeypatch, *, instantaneous=False, token_delay=0.6, target_chars=5,
+):
     fixture, game_id = await assigned_game(database, 2)
     async with database.transaction() as session:
         game = await session.get(GameRecord, game_id)
@@ -28,8 +33,8 @@ async def reading_game(database, monkeypatch, *, instantaneous=False):
             **game.assignment_plan["parameters"],
             "ready_delay": 0, "game_start_to_first_theme_delay": 0,
             "theme_to_first_question_delay": 0, "question_cost_announcement_delay": 1,
-            "question_token_target_chars": 5,
-            "question_token_delay": 0 if instantaneous else 0.6,
+            "question_token_target_chars": target_chars,
+            "question_token_delay": 0 if instantaneous else token_delay,
             "buzz_timer_countdown_delay": 0.4, "buzz_timeout": 2, "answer_timeout": 3,
         }}
     service = TelegramGameService(database)
@@ -118,6 +123,57 @@ async def reading_game(database, monkeypatch, *, instantaneous=False):
     )
 
 
+async def test_delivery_receipt_schedules_50ms_chunk_without_polling_game_jobs(
+    database_url, monkeypatch,
+):
+    database = Database(database_url)
+    credential = "fast-reveal-test-credential-32chars"
+    server = ConsoleApplicationServer(database, application_client_token=credential)
+    client = None
+    try:
+        state = await reading_game(database, monkeypatch, token_delay=0.05, target_chars=1)
+        monkeypatch.setattr("sitg_bot.server.datetime", state.clock)
+        # Serve the real adapter protocol with no durable-job polling running.
+        server._server = await asyncio.start_server(server._handle_client, "127.0.0.1", 0)
+        client = ApplicationProtocolClient(
+            "127.0.0.1", server.bound_port, client_name="timing-test",
+            channel="telegram_bot", credential=credential, bot_id=1, environment="test",
+        )
+        await client.connect()
+        scheduled = asyncio.get_running_loop().create_future()
+        original_schedule = server._schedule_reveal
+
+        def capture_schedule(game_id, reveal_at):
+            original_schedule(game_id, reveal_at)
+            if not scheduled.done():
+                scheduled.set_result(reveal_at)
+
+        monkeypatch.setattr(server, "_schedule_reveal", capture_schedule)
+        delivery = GameDelivery(state.bot, LocalizationService(), client, None)
+        async with asyncio.timeout(5):
+            await delivery({
+                "recipient_telegram_user_id": state.fixture.inputs[1].telegram_user_id,
+                "game_id": str(state.game_id), "sequence": state.first,
+            })
+            reveal_at = await scheduled
+            assert reveal_at == state.clock.current + timedelta(milliseconds=50)
+            state.bot.edit_message_text.assert_not_awaited()
+            state.clock.advance(0.051)
+            await client.outbox_ready.wait()
+        final = await state.latest("question_token_revealed")
+        assert final > state.first
+        for player_index in range(2):
+            await state.deliver(final, player_index)
+        assert [edit.args[0] for edit in state.bot.edit_message_text.await_args_list] == [
+            "Question 10 ✅", "Question 10 ✅",
+        ]
+    finally:
+        if client is not None:
+            await client.close()
+        await server.close()
+        await database.close()
+
+
 @pytest.mark.parametrize("outcome", ["buzz_timeout", "answer_in_time", "answer_timeout"])
 async def test_delayed_reveal_preserves_full_buzz_and_answer_windows(
     database_url, monkeypatch, outcome,
@@ -129,10 +185,11 @@ async def test_delayed_reveal_preserves_full_buzz_and_answer_windows(
         clock.advance(0.2)
         assert not (await games.progress_due(game_id)).accepted
         await state.deliver(state.first, 1)
+        reveal_at = clock.current + timedelta(seconds=0.6)
         clock.advance(0.59)
         assert not (await games.progress_due(game_id)).accepted
         clock.advance(0.01)
-        assert (await games.progress_due(game_id)).accepted
+        assert (await games.progress_due(game_id, expected_reveal_at=reveal_at)).accepted
         final = await state.latest("question_token_revealed")
         clock.advance(20)
         assert not (await games.progress_due(game_id)).accepted
@@ -144,6 +201,7 @@ async def test_delayed_reveal_preserves_full_buzz_and_answer_windows(
         clock.advance(0.39)
         assert not (await games.progress_due(game_id)).accepted
         clock.advance(0.01)
+        assert not (await games.progress_due(game_id, expected_reveal_at=reveal_at)).accepted
         assert (await games.progress_due(game_id)).accepted
         view = await state.service.view(state.fixture.inputs[0].telegram_user_id, game_id)
         deadline = view["buzz_deadline"]
@@ -175,6 +233,77 @@ async def test_delayed_reveal_preserves_full_buzz_and_answer_windows(
         clock.advance(2.99 if outcome == "answer_in_time" else 3.01)
         result = await games.answer(game_id, state.fixture.inputs[0].telegram_user_id, "answer 10")
         assert result.accepted is (outcome == "answer_in_time")
+    finally:
+        await database.close()
+
+
+@pytest.mark.parametrize("second_delivery_fails", [False, True])
+async def test_two_wrong_answers_leave_full_appeal_window_after_delivery(
+    database_url, monkeypatch, second_delivery_fails,
+):
+    database = Database(database_url)
+    try:
+        state = await reading_game(database, monkeypatch)
+        game_id, clock, service = state.game_id, state.clock, state.service
+        first, second = state.fixture.inputs
+        initial = await service.view(first.telegram_user_id, game_id)
+        round_id = initial["question"]["round_id"]
+        assert not initial["question"]["fully_announced"]
+        assert (await act(service, first, game_id, "buzz", round_id=round_id))["accepted"]
+        await state.deliver(await state.latest("player_buzzed"), 0)
+        assert (await act(
+            service, first, game_id, "answer", round_id=round_id, text="wrong",
+        ))["accepted"]
+        verdict = await state.latest("answer_judged")
+        for index in range(2):
+            await state.deliver(verdict, index)
+        clock.advance(0.6)
+        assert (await state.games.progress_due(game_id)).accepted
+        final = await state.latest("question_token_revealed")
+        for index in range(2):
+            await state.deliver(final, index)
+        clock.advance(0.4)
+        assert (await state.games.progress_due(game_id)).snapshot.buzz_deadline is not None
+        assert (await act(service, second, game_id, "buzz", round_id=round_id))["accepted"]
+        await state.deliver(await state.latest("player_buzzed"), 1)
+        assert (await act(
+            service, second, game_id, "answer", round_id=round_id, text="also wrong",
+        ))["accepted"]
+
+        completed = await state.latest("question_completed")
+        clock.advance(4)  # The configured 3-second window would have expired before delivery.
+        games = PersistentGameService(database)
+        waiting = await games.progress_due(game_id)
+        assert not waiting.accepted
+        assert waiting.snapshot.progression_deadline > clock.current  # Durable worker will recheck.
+        await state.deliver(completed, 0)
+        assert "answer 10" in state.bot.send_message.await_args.args[1]
+        clock.advance(1)
+        if second_delivery_fails:
+            async with database.transaction() as session:
+                failed = await session.scalar(select(OutboxEventRecord).where(
+                    OutboxEventRecord.aggregate_id == game_id,
+                    OutboxEventRecord.aggregate_sequence == completed,
+                    OutboxEventRecord.partition_key
+                    == f"telegram:chat:{second.telegram_user_id}",
+                ))
+                failed.status = "failed"
+                failed.failed_at = clock.current
+            expected_deadline = clock.current + timedelta(seconds=2)
+        else:
+            await state.deliver(completed, 1)
+            expected_deadline = clock.current + timedelta(seconds=3)
+        assert not (await games.progress_due(game_id)).accepted
+        view = await service.view(first.telegram_user_id, game_id)
+        assert view["progression_deadline"] == expected_deadline
+        clock.advance((expected_deadline - clock.current).total_seconds() - 0.01)
+        assert not (await games.progress_due(game_id)).accepted
+        assert len(view["appeal_targets"]) == 1
+        target = view["appeal_targets"][0]
+        assert target["submitted_answer"] == "wrong"
+        assert (await act(
+            service, first, game_id, "appeal", round_id=round_id, target_id=target["id"],
+        ))["accepted"]
     finally:
         await database.close()
 

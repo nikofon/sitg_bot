@@ -6,6 +6,7 @@ from uuid import UUID
 
 import pytest
 
+from sitg_bot.application.contracts import ActionCode, GatewayResponse
 from sitg_bot.domain.game_deadlines import (
     INITIAL_PLAYER_JOIN_TIMEOUT,
     PAUSED_GAME_ABANDONMENT_TIMEOUT,
@@ -77,6 +78,33 @@ async def test_outbox_retry_rejects_invalid_delays(seconds):
             "outbox.reject", {"retry_after_seconds": seconds},
         )
     server.outbox.reject.assert_not_awaited()
+
+
+async def test_game_action_wakes_idle_telegram_delivery_but_read_does_not():
+    server = ConsoleApplicationServer(object())
+    connection = SimpleNamespace(
+        adapter_session=SimpleNamespace(channel="telegram_bot", client_name="test-bot"),
+    )
+    server._wake_outbox = AsyncMock()
+    game_id = str(UUID(int=4))
+    for action, extra in [
+        (ActionCode.GAME_VIEW, {}),
+        (ActionCode.GAME_ACT, {"command": "buzz", "round_id": str(UUID(int=5))}),
+    ]:
+        server.application_gateway.execute = AsyncMock(return_value=GatewayResponse(
+            ok=True, correlation_id=UUID(int=6), action=action, data={"accepted": True},
+        ))
+        result = await server._dispatch(connection, "application", {
+            "principal": {"telegram_user_id": 42},
+            "request": {
+                "metadata": {
+                    "client_name": "test-bot", "client_version": "1", "channel": "telegram_bot",
+                },
+                "operation": {"action": action, "game_id": game_id, **extra},
+            },
+        })
+        assert result["ok"]
+        assert server._wake_outbox.await_count == (1 if action == ActionCode.GAME_ACT else 0)
 
 
 @pytest.mark.parametrize(

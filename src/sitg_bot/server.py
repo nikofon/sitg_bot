@@ -18,7 +18,7 @@ from uuid import UUID
 
 from sqlalchemy import select
 
-from sitg_bot.application.contracts import ApplicationPrincipal, GatewayRequest
+from sitg_bot.application.contracts import ActionCode, ApplicationPrincipal, GatewayRequest
 from sitg_bot.application.gateway import ApplicationGateway
 from sitg_bot.bot.miniapps.notifications import TelegramTournamentSelectionNotifier
 from sitg_bot.database_maintenance import add_retention_arguments, retention_policy
@@ -190,6 +190,7 @@ class ConsoleApplicationServer:
         self._server: asyncio.Server | None = None
         self._connections: set[ClientConnection] = set()
         self._background_tasks: list[asyncio.Task[None]] = []
+        self._reveal_tasks: dict[tuple[UUID, datetime], asyncio.Task[None]] = {}
         self._closing = False
         self._game_event_sequences: dict[UUID, int] = {}
         self._lobby_event_sequences: dict[UUID, int] = {}
@@ -231,10 +232,12 @@ class ConsoleApplicationServer:
 
     async def close(self) -> None:
         self._closing = True
-        for task in self._background_tasks:
+        tasks = [*self._background_tasks, *self._reveal_tasks.values()]
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(*self._background_tasks, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         self._background_tasks.clear()
+        self._reveal_tasks.clear()
         if self._server is not None:
             self._server.close()
             await self._server.wait_closed()
@@ -406,7 +409,7 @@ class ConsoleApplicationServer:
                     not isinstance(key, str) or len(key) > 180 or not isinstance(value, dict)
                 ):
                     raise ValueError("Invalid game message record")
-                await games.record_delivery(
+                reveal_at = await games.record_delivery(
                     telegram_user_id,
                     game_id,
                     sequence=self._integer(params, "sequence", minimum=0)
@@ -415,6 +418,8 @@ class ConsoleApplicationServer:
                     key=key,
                     value=value,
                 )
+                if reveal_at is not None and not self._closing:
+                    self._schedule_reveal(game_id, reveal_at)
                 return {"saved": True}
             if action == "telegram.game.delivery":
                 try:
@@ -502,6 +507,8 @@ class ConsoleApplicationServer:
                     telegram_user_id=session.telegram_user_id if session else None,
                 )
             response = await self.application_gateway.execute(principal, request)
+            if response.ok and request.operation.action == ActionCode.GAME_ACT:
+                await self._wake_outbox()
             return response.model_dump(mode="json")
         return await self._dispatch_console(connection, action, params)
 
@@ -1654,6 +1661,34 @@ class ConsoleApplicationServer:
         if transition.accepted:
             await self._broadcast_game(game_id)
 
+    def _schedule_reveal(self, game_id: UUID, reveal_at: datetime) -> None:
+        key = (game_id, reveal_at)
+        if key not in self._reveal_tasks:
+            self._reveal_tasks[key] = asyncio.create_task(self._run_scheduled_reveal(key))
+
+    async def _run_scheduled_reveal(self, key: tuple[UUID, datetime]) -> None:
+        game_id, reveal_at = key
+        try:
+            while (remaining := (reveal_at - datetime.now(UTC)).total_seconds()) > 0:
+                await asyncio.sleep(remaining)
+            transition = await self.games.progress_due(game_id, expected_reveal_at=reveal_at)
+            if transition.accepted:
+                await self._broadcast_transition(game_id, transition)
+        except Exception:
+            LOGGER.exception("Scheduled reveal failed for game %s", game_id)
+        finally:
+            self._reveal_tasks.pop(key, None)
+
+    async def _wake_outbox(self) -> None:
+        await self._broadcast(
+            (
+                connection for connection in self._connections
+                if connection.adapter_session
+                and connection.adapter_session.channel == "telegram_bot"
+            ),
+            {"event": "outbox_ready"},
+        )
+
     async def _job_appeal_deadline(self, payload: dict[str, Any]) -> None:
         game_id = UUID(str(payload["game_id"]))
         progressed = await self.games.progress_due_appeals()
@@ -1876,6 +1911,8 @@ class ConsoleApplicationServer:
                 self._game_event_sequences[game_id] = max(
                     int(event["sequence"]) for event in events
                 )
+        if events:
+            await self._wake_outbox()
         await self._broadcast(
             self._game_subscribers(game_id, exclude=exclude),
             {

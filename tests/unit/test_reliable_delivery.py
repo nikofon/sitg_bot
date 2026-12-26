@@ -1,5 +1,8 @@
+import asyncio
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
@@ -11,7 +14,8 @@ from sitg_bot.application.contracts import (
     GatewayRequest,
     RequestMetadata,
 )
-from sitg_bot.application.protocol import RemoteApplicationGateway
+from sitg_bot.application.protocol import RemoteApplicationGateway, RemoteOutboxConsumer
+from sitg_bot.bot.lobby_delivery import run_outbox_consumer
 from sitg_bot.server import ConsoleApplicationServer
 from sitg_bot.services.reliable_delivery import (
     ClaimedJob,
@@ -38,6 +42,91 @@ def test_retry_backoff_is_exponential_and_capped() -> None:
 
     with pytest.raises(ValueError, match="positive"):
         retry_delay(0)
+
+
+async def test_consumer_delivers_to_different_claimed_chats_concurrently():
+    batch = [
+        {"event_id": str(chat), "lease_token": str(chat), "topic": "game.event",
+         "partition_key": f"telegram:chat:{chat}", "payload": {"chat": chat}}
+        for chat in (1, 2)
+    ]
+    client = SimpleNamespace(request=AsyncMock(side_effect=[batch, {}, {}]))
+    both_entered = asyncio.Event()
+    entered = set()
+
+    async def deliver(payload):
+        entered.add(payload["chat"])
+        if len(entered) == 2:
+            both_entered.set()
+        await both_entered.wait()
+
+    consumer = RemoteOutboxConsumer(client, {"game.event": deliver})
+    async with asyncio.timeout(2):
+        assert await consumer.run_once() == 2
+    acknowledgements = client.request.await_args_list[1:]
+    assert {call.kwargs["event_id"] for call in acknowledgements} == {"1", "2"}
+    assert all(call.args == ("outbox.acknowledge",) for call in acknowledgements)
+
+
+async def test_idle_outbox_wait_can_be_interrupted_and_short_retries_stay_fast(monkeypatch):
+    ready = asyncio.Event()
+    waiting = asyncio.Queue()
+
+    async def record_wait(awaitable, timeout):
+        waiting.put_nowait(timeout)
+        await awaitable
+
+    monkeypatch.setattr(
+        "sitg_bot.bot.lobby_delivery.asyncio",
+        SimpleNamespace(
+            get_running_loop=asyncio.get_running_loop, CancelledError=asyncio.CancelledError,
+            wait_for=record_wait,
+        ),
+    )
+    consumer = SimpleNamespace(
+        client=SimpleNamespace(outbox_ready=ready),
+        run_once=AsyncMock(side_effect=[0, 1, 0]),
+    )
+    task = asyncio.create_task(run_outbox_consumer(consumer))
+    try:
+        async with asyncio.timeout(2):
+            assert await waiting.get() == 1
+            ready.set()
+            assert await waiting.get() == 0.1
+        assert consumer.run_once.await_count == 3
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_reconciler_skips_successful_periodic_buckets_but_retries_failed_writes():
+    @asynccontextmanager
+    async def empty_sessions():
+        yield SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(scalars=tuple)))
+
+    scheduled = []
+    failed = False
+
+    async def schedule(kind, key, payload, **kwargs):
+        nonlocal failed
+        if kind == "matchmaking.scan" and not failed:
+            failed = True
+            raise RuntimeError("database temporarily unavailable")
+        scheduled.append((kind, key))
+
+    scheduler = AutomaticJobScheduler(
+        SimpleNamespace(sessions=empty_sessions), SimpleNamespace(schedule=schedule),
+    )
+    now = datetime(2026, 9, 3, 12, tzinfo=UTC)
+    with pytest.raises(RuntimeError, match="temporarily unavailable"):
+        await scheduler.reconcile(now=now)
+    await scheduler.reconcile(now=now + timedelta(milliseconds=250))
+    assert len(scheduled) == len(set(scheduled)) == 8
+    assert await scheduler.reconcile(now=now + timedelta(milliseconds=500)) == 0
+    assert await scheduler.reconcile(now=now + timedelta(seconds=1)) == 3
+    assert {kind for kind, _ in scheduled[-3:]} == {
+        "rating.settlement", "matchmaking.scan", "classic.reconcile",
+    }
 
 
 def test_scheduler_selects_the_earliest_authoritative_deadline() -> None:

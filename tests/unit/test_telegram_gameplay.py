@@ -265,6 +265,45 @@ async def test_cost_delivery_delay_survives_backlog_restart_and_cursor_retry(mon
     assert bot.send_message.await_count == 2
 
 
+async def test_failed_delay_and_cursor_write_reuses_original_delivery_time(monkeypatch):
+    now = 1000.0
+    monkeypatch.setattr("sitg_bot.bot.game_delivery.time.time", lambda: now)
+    bot, protocol, delivery = fixture(view(timing_settings={"question_token_delay": 0.6}))
+    protocol.events = [
+        event(1, "question_token_revealed", round_id=ROUND, text="First"),
+        event(2, "question_token_revealed", round_id=ROUND, text="First second"),
+    ]
+    request = protocol.request
+
+    async def fail_once(method, **params):
+        if method == "telegram.game.record" and params.get("key") == "_flow_delays":
+            assert params["sequence"] == 1
+            raise ConnectionError("Cursor write failed")
+        return await request(method, **params)
+
+    monkeypatch.setattr(protocol, "request", fail_once)
+    with pytest.raises(ConnectionError, match="Cursor write failed"):
+        await delivery.sync(42, GAME)
+    assert protocol.sequence == 0
+    assert "_flow_delays" not in protocol.messages
+    bot.send_message.assert_awaited_once()
+
+    monkeypatch.setattr(protocol, "request", request)
+    restarted = GameDelivery(bot, LocalizationService(), protocol, None)
+    now += 0.2
+    with pytest.raises(RetryableDeliveryError) as error:
+        await restarted.sync(42, GAME)
+    assert error.value.retry_after_seconds == pytest.approx(0.4)
+    assert protocol.sequence == 1
+    bot.send_message.assert_awaited_once()
+    bot.edit_message_text.assert_not_awaited()
+
+    now += 0.4
+    await restarted.sync(42, GAME)
+    assert protocol.sequence == 2
+    bot.edit_message_text.assert_awaited_once()
+
+
 @pytest.mark.parametrize(
     "source,target,setting",
     [
@@ -746,6 +785,48 @@ async def test_reveals_are_not_merged_and_restart_reuses_question():
     await restarted.sync(42, GAME)
     assert bot.edit_message_text.await_count == 2
     assert bot.send_message.await_count == 2
+
+
+async def test_pending_buzz_hides_visible_question_ahead_of_delayed_reveal(monkeypatch):
+    monkeypatch.setattr("sitg_bot.bot.game_delivery.time.time", lambda: 1000.0)
+    bot, protocol, delivery = fixture(view(timing_settings={"question_token_delay": 0.6}))
+    protocol.events = [event(1, "question_token_revealed", round_id=ROUND, text="First")]
+    await delivery.sync(42, GAME)
+    protocol.view["question"]["accepted_buzzer_id"] = str(UUID(int=3))
+    protocol.events.extend([
+        event(2, "question_token_revealed", round_id=ROUND, text="First second"),
+        event(3, "question_fully_announced"),
+        event(4, "buzz_timer_started", seconds=10),
+        event(5, "player_buzzed", round_id=ROUND, mine=False, name="Other"),
+    ])
+    payload = {"recipient_telegram_user_id": 42, "game_id": GAME, "sequence": 2}
+    await delivery(payload)
+    assert protocol.sequence == 2
+    assert [call.args[0] for call in bot.edit_message_text.await_args_list] == ["Вопрос скрыт"]
+    await delivery({**payload, "sequence": 5})
+    assert protocol.sequence == 5
+    assert bot.send_message.await_args.args[1] == "Other отбился!"
+    bot.edit_message_text.assert_awaited_once()
+
+
+async def test_queued_wrong_answer_does_not_restore_text_during_a_later_buzz():
+    bot, protocol, delivery = fixture()
+    protocol.events = [
+        event(1, "question_token_revealed", round_id=ROUND, text="First"),
+        event(2, "player_buzzed", round_id=ROUND, mine=False, name="Other"),
+    ]
+    await delivery.sync(42, GAME)
+    protocol.events.extend([
+        event(
+            3, "answer_judged", round_id=ROUND, mine=True, answer=None, timed_out=False,
+            original_correct=False, revealed_text="First",
+        ),
+        event(4, "player_buzzed", round_id=ROUND, mine=False, name="Third"),
+    ])
+    await delivery.sync(42, GAME)
+    assert protocol.sequence == 4
+    assert bot.send_message.await_args.args[1] == "Third отбился!"
+    bot.edit_message_text.assert_not_awaited()
 
 
 @pytest.mark.parametrize("locale", ["en", "ru"])

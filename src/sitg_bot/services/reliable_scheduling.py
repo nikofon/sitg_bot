@@ -24,6 +24,7 @@ class AutomaticJobScheduler:
     def __init__(self, database: Database, queue: DurableJobQueue) -> None:
         self.database = database
         self.queue = queue
+        self._scheduled_buckets: dict[str, int] = {}
 
     async def reconcile(self, *, now: datetime | None = None) -> int:
         now = now or datetime.now(UTC)
@@ -108,6 +109,8 @@ class AutomaticJobScheduler:
     ) -> int:
         interval_seconds = int(every.total_seconds())
         bucket = int(now.timestamp()) // interval_seconds
+        if self._scheduled_buckets.get(kind) == bucket:
+            return 0
         await self.queue.schedule(
             kind,
             f"periodic:{kind}:{bucket}",
@@ -115,6 +118,9 @@ class AutomaticJobScheduler:
             scheduled_at=now,
             priority=priority,
         )
+        # Cache only successful writes. The durable key still deduplicates
+        # submissions from restarts and other scheduler processes.
+        self._scheduled_buckets[kind] = bucket
         return 1
 
     @staticmethod

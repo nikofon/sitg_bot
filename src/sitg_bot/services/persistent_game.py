@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -31,7 +31,7 @@ from sitg_bot.domain.rating import (
     confidence_model,
     pairwise_rating_deltas,
 )
-from sitg_bot.services.game_delivery_timing import sync_delivery_deadline
+from sitg_bot.services.game_delivery_timing import QUESTION_REVEAL_STAGES, sync_delivery_deadline
 from sitg_bot.services.reliable_delivery import TransactionalOutbox
 from sitg_bot.services.tournaments import TournamentService
 from sitg_bot.storage.database import Database
@@ -1749,10 +1749,20 @@ class PersistentGameService:
             await session.flush()
             return Transition(True, tuple(events), await self._snapshot(session, game))
 
-    async def progress_due(self, game_id: UUID, *, now: datetime | None = None) -> Transition:
+    async def progress_due(
+        self, game_id: UUID, *, now: datetime | None = None,
+        expected_reveal_at: datetime | None = None,
+    ) -> Transition:
         """Recheck persisted deadlines under the game lock (also for stale/retried jobs)."""
         async with self.database.transaction() as session:
             game = await self._locked_game(session, game_id)
+            if expected_reveal_at is not None and (
+                game.phase != "question"
+                or game.progression_stage not in QUESTION_REVEAL_STAGES
+                or game.progression_deadline != expected_reveal_at
+                or game.accepted_buzzer_id is not None
+            ):
+                return Transition(False, (), await self._snapshot(session, game))
             now = now or datetime.now(UTC)
             if (
                 game.status == "lobby"
@@ -1784,10 +1794,17 @@ class PersistentGameService:
                 events = await self._finish_early_game(
                     session, game, reason="paused_game_inactivity_timeout", abandoned=False,
                 )
-            elif (
-                game.status != "active" or game.paused
-                or await sync_delivery_deadline(session, game)
-            ):
+            elif game.status != "active" or game.paused:
+                return Transition(False, (), await self._snapshot(session, game))
+            elif await sync_delivery_deadline(session, game):
+                if (
+                    game.phase == "intermission"
+                    and game.progression_deadline is not None
+                    and game.progression_deadline <= now
+                ):
+                    # The durable worker keys jobs by deadline. Recheck if the answer
+                    # is still pending so a later terminal failure cannot stall play.
+                    game.progression_deadline = now + timedelta(milliseconds=250)
                 return Transition(False, (), await self._snapshot(session, game))
             elif (
                 game.phase in {"countdown", "intermission"}
@@ -1797,8 +1814,10 @@ class PersistentGameService:
                 events = await self._progress_game(session, game)
             elif (
                 game.phase == "question"
-                and game.progression_stage
-                in {"question_reveal_start", "question_reveal", "buzz_timer_start"}
+                and (
+                    game.progression_stage in QUESTION_REVEAL_STAGES
+                    or game.progression_stage == "buzz_timer_start"
+                )
                 and game.accepted_buzzer_id is None
                 and game.progression_deadline is not None
                 and now >= game.progression_deadline

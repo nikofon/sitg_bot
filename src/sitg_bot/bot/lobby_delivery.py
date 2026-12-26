@@ -1,6 +1,7 @@
 import asyncio
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from datetime import datetime
 from html import escape
 
@@ -268,15 +269,25 @@ def packet_draft_status_delivery_handler(
 
 
 async def run_outbox_consumer(consumer: RemoteOutboxConsumer) -> None:
+    ready = consumer.client.outbox_ready
+    loop = asyncio.get_running_loop()
+    retry_poll_until = 0.0
     while True:
+        ready.clear()
         try:
-            await consumer.run_once(limit=20)
+            delivered = await consumer.run_once(limit=20)
         except asyncio.CancelledError:
             raise
         except Exception:
             await asyncio.sleep(2)
         else:
-            await asyncio.sleep(0.1)
+            if delivered:
+                # Short retries may become due before the next server wake-up.
+                retry_poll_until = loop.time() + 1
+                continue
+            timeout = 0.1 if loop.time() < retry_poll_until else 1
+            with suppress(TimeoutError):
+                await asyncio.wait_for(ready.wait(), timeout=timeout)
 
 
 def lobby_notice_delivery_handler(

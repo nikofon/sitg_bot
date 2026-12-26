@@ -45,6 +45,7 @@ class ApplicationProtocolClient:
         self._pending: dict[int, asyncio.Future[Any]] = {}
         self._next_request_id = 1
         self._write_lock = asyncio.Lock()
+        self.outbox_ready = asyncio.Event()
 
     async def connect(self) -> None:
         if self.writer is not None:
@@ -112,6 +113,9 @@ class ApplicationProtocolClient:
                 if not raw:
                     break
                 message = json.loads(raw)
+                if message.get("event") == "outbox_ready":
+                    self.outbox_ready.set()
+                    continue
                 request_id = message.get("id")
                 future = self._pending.get(request_id)
                 if future is None or future.done():
@@ -234,52 +238,32 @@ class RemoteOutboxConsumer:
         deliveries = await self.client.request(
             "outbox.claim", topics=sorted(self.handlers), limit=limit
         )
-        for delivery in deliveries:
-            event_id = delivery["event_id"]
-            lease_token = delivery["lease_token"]
-            handler = self.handlers.get(delivery["topic"])
-            if handler is None:
-                await self.client.request(
-                    "outbox.reject",
-                    event_id=event_id,
-                    lease_token=lease_token,
-                    error="No presentation handler is registered",
-                    terminal=True,
-                )
-                continue
-            try:
-                await handler(delivery["payload"])
-            except asyncio.CancelledError:
-                raise
-            except TerminalDeliveryError as error:
-                await self.client.request(
-                    "outbox.reject",
-                    event_id=event_id,
-                    lease_token=lease_token,
-                    error=str(error),
-                    terminal=True,
-                )
-            except RetryableDeliveryError as error:
-                await self.client.request(
-                    "outbox.reject",
-                    event_id=event_id,
-                    lease_token=lease_token,
-                    error=str(error),
-                    terminal=False,
-                    retry_after_seconds=error.retry_after_seconds,
-                )
-            except Exception as error:
-                await self.client.request(
-                    "outbox.reject",
-                    event_id=event_id,
-                    lease_token=lease_token,
-                    error=repr(error),
-                    terminal=False,
-                )
-            else:
-                await self.client.request(
-                    "outbox.acknowledge",
-                    event_id=event_id,
-                    lease_token=lease_token,
-                )
+        # A claim leases at most one event per partition, so different chats
+        # can receive a chunk concurrently without reordering a chat's messages.
+        async with asyncio.TaskGroup() as batch:
+            for delivery in deliveries:
+                batch.create_task(self._deliver(delivery))
         return len(deliveries)
+
+    async def _deliver(self, delivery: dict[str, Any]) -> None:
+        lease = {"event_id": delivery["event_id"], "lease_token": delivery["lease_token"]}
+        handler = self.handlers.get(delivery["topic"])
+        if handler is None:
+            await self.client.request(
+                "outbox.reject", **lease,
+                error="No presentation handler is registered", terminal=True,
+            )
+            return
+        try:
+            await handler(delivery["payload"])
+        except TerminalDeliveryError as error:
+            await self.client.request("outbox.reject", **lease, error=str(error), terminal=True)
+        except RetryableDeliveryError as error:
+            await self.client.request(
+                "outbox.reject", **lease, error=str(error), terminal=False,
+                retry_after_seconds=error.retry_after_seconds,
+            )
+        except Exception as error:
+            await self.client.request("outbox.reject", **lease, error=repr(error), terminal=False)
+        else:
+            await self.client.request("outbox.acknowledge", **lease)

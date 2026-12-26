@@ -37,7 +37,7 @@ FLOW_DELAYS = {
     "question_cost_announced": {
         kind: "question_cost_announcement_delay"
         for kind in (
-            "question_token_revealed", "player_buzzed", "answer_judged", "question_completed",
+            "question_token_revealed", "answer_judged", "question_completed",
         )
     },
     "question_token_revealed": {"question_token_revealed": "question_token_delay"},
@@ -123,7 +123,7 @@ class GameDelivery:
         await self.record(chat, game, key=key, value=value)
         return ids[0]
 
-    async def _question(self, chat, game, messages, round_id, text):
+    async def _question(self, chat, game, messages, round_id, text, *, hidden=False):
         chunks = plain_chunks(text) or [self.localization.text("flow.hidden", "ru")]
         prefix = f"question:{round_id}:"
         old_keys = [key for key in messages if key.startswith(prefix)]
@@ -151,8 +151,10 @@ class GameDelivery:
                     kind="question",
                     round_id=round_id,
                 )
-        await self.record(chat, game, key="screen", value={"round_id": round_id})
-        messages["screen"] = {"round_id": round_id}
+        screen = {"round_id": round_id, "hidden": hidden}
+        if messages.get("screen") != screen:
+            await self.record(chat, game, key="screen", value=screen)
+            messages["screen"] = screen
 
     async def __call__(self, payload):
         try:
@@ -187,13 +189,37 @@ class GameDelivery:
                     messages["_delivery_timing"] = timing
                 view["bot_username"] = self.bot_username
                 events = delivery["events"]
-                index = 0
-                while index < len(events):
-                    event = events[index]
+                buzz_sequences = {
+                    event["parameters"].get("round_id"): event["sequence"]
+                    for event in events if event["kind"] == "player_buzzed"
+                }
+                question = view.get("question") or {}
+                answering_round = (
+                    str(question["round_id"]) if question.get("accepted_buzzer_id") else None
+                )
+                screen = messages.get("screen", {})
+                screen_round = screen.get("round_id")
+                if (
+                    screen_round is not None
+                    and (screen_round == answering_round or screen_round in buzz_sequences)
+                    and not screen.get("hidden")
+                ):
+                    # The accepted buzz takes effect even if this delivery was claimed
+                    # for an earlier event. The prompt and notice still follow the cursor.
+                    await self._hide_question(chat, game, messages, view, screen_round)
+                for event in events:
                     # A queued notification owns its own cursor range. Do not spend
                     # its retry budget replaying every later timed transition.
                     if through_sequence is not None and event["sequence"] > through_sequence:
                         return
+                    round_id = event["parameters"].get("round_id")
+                    reading_stopped = round_id is not None and (
+                        round_id == answering_round
+                        or event["sequence"] < buzz_sequences.get(round_id, 0)
+                    )
+                    if reading_stopped and event["kind"] == "question_token_revealed":
+                        await self.record(chat, game, sequence=event["sequence"])
+                        continue
                     timing = messages.get("_flow_delays", {}).get(event["kind"], {})
                     remaining = timing.get("until", 0) - time.time()
                     if event["sequence"] > timing.get("sequence", 0) and remaining > 0:
@@ -206,49 +232,36 @@ class GameDelivery:
                         raise RetryableDeliveryError(
                             "Appeal message delay", retry_after_seconds=remaining
                         )
-                    # Preserve every reveal frame. Only discard stale frames when
-                    # a buzz has already stopped reading and the question must hide.
-                    if event["kind"] == "question_token_revealed":
-                        last_reveal = index
-                        while (
-                            last_reveal + 1 < len(events)
-                            and events[last_reveal + 1]["kind"] == "question_token_revealed"
-                            and events[last_reveal + 1]["parameters"].get("round_id")
-                            == event["parameters"].get("round_id")
-                        ):
-                            last_reveal += 1
-                        if (
-                            last_reveal + 1 < len(events)
-                            and events[last_reveal + 1]["kind"] == "player_buzzed"
-                        ):
-                            await self.record(chat, game, sequence=events[last_reveal]["sequence"])
-                            index = last_reveal + 1
-                            continue
-                    await self._event(chat, str(game), messages, view, event)
-                    await self._record_delays(chat, game, messages, view, event)
-                    if (
-                        event["kind"] in {"appeal_resolved", "appeal_escalated"}
-                        and pause.get("sequence") != event["sequence"]
-                    ):
-                        pause = {
-                            "sequence": event["sequence"],
-                            "until": messages[f"event:{event['sequence']}"]
-                            .get("delivered_at", time.time())
-                            + view["message_delay"],
-                        }
-                        await self.record(chat, game, key="_appeal_delay", value=pause)
-                        messages["_appeal_delay"] = pause
-                    await self.record(chat, game, sequence=event["sequence"])
-                    index += 1
+                    await self._event(
+                        chat, str(game), messages, view, event, reading_stopped=reading_stopped,
+                    )
+                    delay_record = self._delay_record(messages, view, event, pause)
+                    if delay_record is None:
+                        await self.record(chat, game, sequence=event["sequence"])
+                    else:
+                        # The delay and cursor share a transaction. The message ID
+                        # was saved after Telegram accepted the send or edit.
+                        key, value = delay_record
+                        await self.record(
+                            chat, game, sequence=event["sequence"], key=key, value=value,
+                        )
+                        messages[key] = value
                 if len(events) < 100:
                     return
 
-    async def _record_delays(self, chat, game, messages, view, event):
+    def _delay_record(self, messages, view, event, pause):
         kind, params = event["kind"], event["parameters"]
+        sequence = event["sequence"]
+        if kind in {"appeal_resolved", "appeal_escalated"} and pause.get("sequence") != sequence:
+            return "_appeal_delay", {
+                "sequence": sequence,
+                "until": messages[f"event:{sequence}"].get("delivered_at", time.time())
+                + view["message_delay"],
+            }
         targets = FLOW_DELAYS.get(kind)
         if not targets or (kind == "scoreboard" and params.get("reason") != "theme_completed"):
-            return
-        key = "start" if kind == "ready_countdown" else f"event:{event['sequence']}"
+            return None
+        key = "start" if kind == "ready_countdown" else f"event:{sequence}"
         prefix = (
             f"question:{params['round_id']}:"
             if kind == "question_token_revealed" else key + ":"
@@ -259,18 +272,23 @@ class GameDelivery:
             default=0,
         )
         if not delivered_at:
-            return
+            return None
         timings = dict(messages.get("_flow_delays", {}))
         settings = view.get("timing_settings", {})
         for target, setting in targets.items():
             timings[target] = {
-                "sequence": event["sequence"],
+                "sequence": sequence,
                 "until": delivered_at + settings.get(setting, 0),
             }
-        await self.record(chat, game, key="_flow_delays", value=timings)
-        messages["_flow_delays"] = timings
+        return "_flow_delays", timings
 
-    async def _event(self, chat, game, messages, view, event):
+    async def _hide_question(self, chat, game, messages, view, round_id):
+        await self._question(
+            chat, game, messages, round_id, self.localization.text("flow.hidden", view["locale"]),
+            hidden=True,
+        )
+
+    async def _event(self, chat, game, messages, view, event, *, reading_stopped):
         locale = view["locale"]
 
         def t(key, **values):
@@ -367,7 +385,7 @@ class GameDelivery:
                 ),
             )
         elif kind == "player_buzzed":
-            await self._question(chat, game, messages, round_id, t("flow.hidden"))
+            await self._hide_question(chat, game, messages, view, round_id)
             if params.get("mine"):
                 # Prompt identity lives in the message ledger, so answers survive restart.
                 await self._send(
@@ -398,7 +416,11 @@ class GameDelivery:
             )
             keyboard = game_keyboard() if any(p["self"] for p in view["participants"]) else None
             await self._send(chat, game, messages, key, MessageModel(t(verdict), keyboard))
-            if not params["original_correct"] and params.get("revealed_text"):
+            if (
+                not reading_stopped
+                and not params["original_correct"]
+                and params.get("revealed_text")
+            ):
                 await self._question(
                     chat, game, messages, round_id,
                     question_text(params["revealed_text"], params.get("fully_announced", False)),
@@ -541,15 +563,14 @@ class GameDelivery:
                     raise RetryableDeliveryError(
                         "Reconnection question cost delay", retry_after_seconds=remaining
                     )
-                await self._question(
-                    chat,
-                    game,
-                    messages,
-                    str(question["round_id"]),
-                    t("flow.hidden") if question["accepted_buzzer_id"] else question_text(
-                        question["text"], question.get("fully_announced", False)
-                    ),
-                )
+                question_round = str(question["round_id"])
+                if question["accepted_buzzer_id"]:
+                    await self._hide_question(chat, game, messages, view, question_round)
+                else:
+                    await self._question(
+                        chat, game, messages, question_round,
+                        question_text(question["text"], question.get("fully_announced", False)),
+                    )
                 if question["revealed_answer"] is not None:
                     text = t(
                         "flow.answer",

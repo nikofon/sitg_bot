@@ -10,7 +10,11 @@ from sqlalchemy import func, or_, select
 from sitg_bot.application.contracts import GameActOperation
 from sitg_bot.domain.game_action_reasons import game_action_reason
 from sitg_bot.domain.game_deadlines import FINISHED_GAME_CLOSURE_TIMEOUT
-from sitg_bot.services.game_delivery_timing import TIMED_DELIVERY_EVENTS, sync_delivery_deadline
+from sitg_bot.services.game_delivery_timing import (
+    QUESTION_REVEAL_STAGES,
+    TIMED_DELIVERY_EVENTS,
+    sync_delivery_deadline,
+)
 from sitg_bot.services.persistent_game import PersistentGameService
 from sitg_bot.services.reliable_delivery import TransactionalOutbox
 from sitg_bot.services.trust import TrustService
@@ -599,7 +603,8 @@ class TelegramGameService:
 
     async def record_delivery(
         self, telegram_user_id, game_id, *, sequence=None, key=None, value=None
-    ):
+    ) -> datetime | None:
+        reveal_at = None
         async with self.database.transaction() as session:
             player_id = await session.scalar(
                 select(PlayerRecord.id).where(PlayerRecord.telegram_user_id == telegram_user_id)
@@ -635,8 +640,18 @@ class TelegramGameService:
                             "sequence": sequence,
                             "delivered_at": datetime.now(UTC).isoformat(),
                         }}
-                        await sync_delivery_deadline(session, game)
+                        waiting_delivery = await sync_delivery_deadline(session, game)
+                        if (
+                            not waiting_delivery
+                            and game.status == "active"
+                            and game.phase == "question"
+                            and game.progression_stage in QUESTION_REVEAL_STAGES
+                            and game.accepted_buzzer_id is None
+                            and not game.paused
+                        ):
+                            reveal_at = game.progression_deadline
                 cursor.flow_sequence = max(cursor.flow_sequence, sequence)
+        return reveal_at
 
     async def disconnect(self, telegram_user_id: int, game_id: UUID):
         async with self.database.transaction() as session:

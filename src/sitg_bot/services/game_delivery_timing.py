@@ -15,7 +15,9 @@ from sitg_bot.storage.models import (
 
 TIMED_DELIVERY_EVENTS = frozenset({
     "question_cost_announced", "question_token_revealed", "player_buzzed", "answer_judged",
+    "question_completed",
 })
+QUESTION_REVEAL_STAGES = frozenset({"question_reveal_start", "question_reveal"})
 
 
 async def sync_delivery_deadline(session, game) -> bool:
@@ -25,17 +27,29 @@ async def sync_delivery_deadline(session, game) -> bool:
     clients, departed players and terminal delivery failures cannot hold up a game.
     Callers hold the game lock, including when accepting a buzz or an answer.
     """
-    if game.status != "active" or game.phase != "question" or game.paused:
+    appeal_window = (
+        game.phase == "intermission"
+        and game.progression_stage in {"next_question", "theme_complete"}
+    )
+    if game.status != "active" or game.paused or (game.phase != "question" and not appeal_window):
         return False
     answering = game.accepted_buzzer_id is not None
-    deadline_name = (
-        "answer_deadline" if answering else
-        "progression_deadline" if game.progression_deadline is not None else "buzz_deadline"
-    )
+    if appeal_window:
+        deadline_name = "progression_deadline"
+        source_kinds = ("question_completed",)
+    elif answering:
+        deadline_name = "answer_deadline"
+        source_kinds = ("player_buzzed",)
+    else:
+        deadline_name = (
+            "progression_deadline" if game.progression_deadline is not None else "buzz_deadline"
+        )
+        source_kinds = ("question_cost_announced", "question_token_revealed", "answer_judged")
     if getattr(game, deadline_name) is None:
         return False
+    timing_receipt = TelegramGameViewRecord.messages["_delivery_timing"]
     players = (await session.execute(
-        select(PlayerRecord.telegram_user_id, TelegramGameViewRecord.messages)
+        select(PlayerRecord.telegram_user_id, timing_receipt)
         .join(GameParticipantRecord, GameParticipantRecord.player_id == PlayerRecord.id)
         .join(TelegramGameViewRecord, (
             (TelegramGameViewRecord.game_id == GameParticipantRecord.game_id)
@@ -47,7 +61,7 @@ async def sync_delivery_deadline(session, game) -> bool:
             GameParticipantRecord.joined.is_(True),
             TelegramGameViewRecord.connected.is_(True),
             TelegramGameViewRecord.dismissed_at.is_(None),
-            TelegramGameViewRecord.messages["_delivery_timing"]["enabled"].as_boolean().is_(True),
+            timing_receipt["enabled"].as_boolean().is_(True),
             GameParticipantRecord.id == game.accepted_buzzer_id if answering else True,
         )
     )).all()
@@ -58,10 +72,7 @@ async def sync_delivery_deadline(session, game) -> bool:
         .where(
             GameEventRecord.game_id == game.id,
             GameEventRecord.payload["round_id"].as_string() == str(game.current_round_id),
-            GameEventRecord.kind.in_(
-                ("player_buzzed",) if answering else
-                ("question_cost_announced", "question_token_revealed", "answer_judged")
-            ),
+            GameEventRecord.kind.in_(source_kinds),
         )
         .order_by(GameEventRecord.sequence.desc()).limit(1)
     )).first()
@@ -70,8 +81,7 @@ async def sync_delivery_deadline(session, game) -> bool:
 
     delivered = []
     pending_chats = []
-    for chat, messages in players:
-        receipt = messages["_delivery_timing"]
+    for chat, receipt in players:
         if receipt.get("sequence", 0) >= source.sequence:
             delivered.append(datetime.fromisoformat(receipt["delivered_at"]))
         else:
@@ -90,7 +100,12 @@ async def sync_delivery_deadline(session, game) -> bool:
         return False
 
     settings = GameSettings.from_mapping(game.assignment_plan["parameters"])
-    if answering:
+    if appeal_window:
+        delay = (
+            settings.last_question_to_theme_complete_delta
+            if game.progression_stage == "theme_complete" else settings.between_questions_delta
+        )
+    elif answering:
         delay = settings.answer_delta
     elif deadline_name == "buzz_deadline":
         delay = settings.buzz_delta
