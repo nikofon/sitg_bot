@@ -26,12 +26,19 @@ class SevenOThreeXSettings:
     pausing_allowed: bool = True
     minimum_players: int = 4
     maximum_players: int = 4
+    question_count: int | None = None
 
     def __post_init__(self) -> None:
         for name in ("correct_target", "incorrect_target"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
+        if self.question_count is not None and (
+            isinstance(self.question_count, bool)
+            or not isinstance(self.question_count, int)
+            or self.question_count < 1
+        ):
+            raise ValueError("question_count must be a positive integer or null")
         # Reuse the host's validation and technical limits without exposing SI settings.
         GameSettings(**self.shared_parameters())
 
@@ -65,7 +72,7 @@ class SevenOThreeXSettings:
 
     def shared_parameters(self) -> dict[str, Any]:
         return {key: value for key, value in self.to_dict().items()
-                if key not in {"correct_target", "incorrect_target"}}
+                if key not in {"correct_target", "incorrect_target", "question_count"}}
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

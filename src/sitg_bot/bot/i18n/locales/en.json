@@ -603,6 +603,7 @@
   "lobby.readiness.packet_not_playable": "A selected packet is unavailable for play. Check tournament packet access.",
   "lobby.readiness.packet_content_incompatible": "The selected packets are incompatible with the game settings. Change packets or settings.",
   "lobby.readiness.insufficient_fresh_content": "Not enough fresh themes: {available} available, {required} required. Add packets or reduce the theme count.",
+  "lobby.readiness.insufficient_fresh_questions": "Not enough fresh questions: {available} available, {required} required. Add packets or reduce the question count.",
   "lobby.readiness.ruleset_player_limit_exceeded": "The player count does not meet the game rules.",
   "lobby.readiness.tournament_stage_closed": "Games cannot be started at the current tournament stage.",
   "lobby.readiness.tournament_capacity_restriction": "The player count does not meet the tournament limits.",

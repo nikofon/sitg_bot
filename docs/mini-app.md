@@ -85,9 +85,9 @@ playability) plus a **View in library** action gated by the library viewing rule
 **Block/Unblock** controls. The window offers the same lobby packet search and filters
 (title, authors, inclusive packet-year and publication-year ranges, sorting, and reset);
 they persist per session like other route filters. SI windows sort by fresh-theme count;
-flat `7o3x` windows replace those theme-worded choices with four whole-packet question-count
-orders: most questions first with all played packets last (default), most first regardless
-of freshness, fewest first with played packets last, and fewest first regardless of
+flat `7o3x` windows offer four question-count orders: most questions first with zero-fresh
+packets last (default), most first regardless of freshness, fewest first with zero-fresh
+packets last, and fewest first regardless of
 freshness; name and packet year — with unknown years last — remain available in both.
 Lobby packet cards carry the same block controls. Blocking is
 player-scoped and global across tournaments: fresh-content computation treats every theme
@@ -167,20 +167,13 @@ alternatives are `starts_desc`, `name_asc`, and `name_desc`.
 and validation warnings, with permission-aware Remove buttons for selected packets.
 Packet cards show author/year metadata, shared fresh-theme counts,
 and playability for all players; observers do not affect freshness/playability.
-Cards also carry `content_schema` and, for flat `7o3x.packet.v1` packets, the real
-`question_count` and `whole_packet_fresh` flag; a flat play unit is the entire packet, so
-flat cards must render question counts/whole-packet freshness instead of the SI fresh/total
-theme counters. The same fields appear on ongoing-lobby cards and
-`tournaments.packets.list.v1` items. Lobby settings render the pinned ruleset's parameter
-descriptors: flat lobbies expose only the win/loss targets and applicable shared
-player/timing settings, and the backend rejects SI-only parameters regardless of UI. Selected cards
+Flat `7o3x` cards show fresh and total question counts. Lobby settings render the pinned
+ruleset's parameter descriptors, including question count and win/loss targets for 7o3x.
+Selected cards
 come first. Text and inclusive packet/publication year filters survive refresh, and a sort
 control reorders cards by name or packet year (unknown years last) plus, for SI lobbies,
-fresh-theme count (both directions, plus zero-fresh last). Flat 7o3x lobbies replace the
-theme-worded choices with four whole-packet question-count orders: most questions first
-with all played packets last (default), most first regardless of freshness, fewest first
-with played packets last, and fewest first regardless of freshness; grouped orders keep
-every played packet after every fresh packet, and equal counts fall back to name.
+fresh-theme count (both directions, plus zero-fresh last). Flat lobbies use the same
+question-count orders as the tournament packet window.
 Mutations use current capabilities and versions. Actions, ordered lobby events, and periodic
 reconciliation refresh data in the background. Packet cards update in place, preserving
 filters, sorting, focus, and the visible packet's scroll position where possible. Membership,
@@ -314,16 +307,14 @@ The reader discriminates pages by shape: flat `{kind: "questions"}` pages (schem
 1-based position, with shared fields, author-profile links and revision-keyed statistics —
 no theme titles and no synthetic point values; tester page zero, confirmation and download
 behavior are shared with SI. Unknown page kinds render a safe unsupported notice rather
-than being interpreted as flat or SI. Flat cards show the real backend `question_count`
-and whole-packet freshness instead of fresh/total theme counters (a flat play unit is the
-entire packet, never one question); SI cards keep the theme counters. Library cards and
+than being interpreted as flat or SI. Cards show fresh and total questions for flat
+packets and fresh and total themes for SI packets. Library cards and
 view responses expose `content_schema`, `ruleset_key` and `ruleset_version`.
 
 **Ongoing games:** active lobbies and observable games from the viewer's tournaments
 (opened from the player menu's "Ongoing games" button). Lobby cards show the tournament,
 members with roles/readiness, capacity, search state, expiry, and selected packets with
-fresh/total theme counts (or flat `question_count`/`whole_packet_fresh` for
-`7o3x.packet.v1` packets), plus join-as-player and join-as-observer buttons that reuse the
+fresh and total question or theme counts, plus join-as-player and join-as-observer buttons that reuse the
 invitation join operation and switch Telegram to the lobby context. Game cards show the
 tournament, status/phase, pinned `ruleset` identity, and participants with a
 watch-as-observer button; observing

@@ -2148,6 +2148,29 @@ async def test_lobby_back_changes_context_without_leaving_membership() -> None:
     backend.lobby_action.assert_not_awaited()
 
 
+@pytest.mark.parametrize(("count", "limit", "expected"), [
+    (None, 1, [4]),
+    (5, 1, [6]),
+    (8, 1, []),
+    (8, None, [6, 4]),
+])
+def test_automatic_flat_packet_selection_respects_question_count_and_policy(
+    count, limit, expected,
+):
+    from sitg_bot.bot.handlers.lobby import automatic_packet_selection
+
+    chosen = automatic_packet_selection({
+        "settings": {"correct_target": 7, "question_count": count},
+        "maximum_packets": limit,
+        "packet_suggestions": [
+            {"playable_for_all": True, "fresh_play_unit_count": 4},
+            {"playable_for_all": True, "fresh_play_unit_count": 6},
+            {"playable_for_all": False, "fresh_play_unit_count": 10},
+        ],
+    })
+    assert [packet["fresh_play_unit_count"] for packet in chosen] == expected
+
+
 @pytest.mark.parametrize("action", ("start", "search"))
 @pytest.mark.parametrize("locale", ("en", "ru"))
 async def test_lobby_action_without_packets_offers_automatic_selection(action, locale) -> None:

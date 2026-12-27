@@ -323,7 +323,7 @@ async def test_flat_author_question_scope_and_logical_attribution_correction(dat
         await database.close()
 
 
-async def test_whole_packet_order_freshness_transactional_claims_and_blocks(database_url):
+async def test_question_order_freshness_transactional_claims_and_blocks(database_url):
     database = Database(database_url)
     try:
         fixture, service = await flat_fixture(database)
@@ -332,14 +332,13 @@ async def test_whole_packet_order_freshness_transactional_claims_and_blocks(data
         selections = [PacketSelection(stored.version_id, 7)]
         async with database.transaction() as session:
             ids = await identities(session, stored.version_id)
-            assert await adapter.play_unit_count(session, stored.version_id) == 1
+            assert await adapter.play_unit_count(session, stored.version_id) == 3
             units = await adapter.available_play_units(
                 session, selections, [p.id for p in fixture.players],
             )
-            assert len(units) == 1
-            assert units[0].question_revision_ids == tuple(revision for _, revision in ids)
-            assert units[0].packet_order == 7
-            assert [(c.namespace, c.identity) for c in units[0].claims] == [
+            assert [unit.revision_id for unit in units] == [revision for _, revision in ids]
+            assert [unit.packet_order for unit in units] == [7, 7, 7]
+            assert [(c.namespace, c.identity) for unit in units for c in unit.claims] == [
                 ("question", logical) for logical, _ in ids
             ]
             claim = PlayerExposureClaimRecord(
@@ -348,19 +347,20 @@ async def test_whole_packet_order_freshness_transactional_claims_and_blocks(data
             )
             session.add(claim)
             await session.flush()
-            assert not await adapter.available_play_units(session, selections,
-                                                           [p.id for p in fixture.players])
+            assert await adapter.available_play_units(
+                session, selections, [p.id for p in fixture.players],
+            ) == [units[0], units[2]]
             claim.state = "released"
             await session.flush()
             assert len(await adapter.available_play_units(session, selections,
-                                                          [p.id for p in fixture.players])) == 1
+                                                          [p.id for p in fixture.players])) == 3
             session.add(PlayerPacketBlockRecord(player_id=fixture.players[0].id,
                                                  packet_id=stored.logical_id))
             await session.flush()
             assert not await adapter.available_play_units(session, selections,
                                                            [fixture.players[0].id])
             assert len(await adapter.available_play_units(session, selections,
-                                                          [fixture.players[1].id])) == 1
+                                                          [fixture.players[1].id])) == 3
             assert not await adapter.available_play_units(session, selections, [fixture.manager.id])
         new_manager = fixture.players[1].id
         await service.tournaments.add_manager(fixture.tournament_id, new_manager,
@@ -392,7 +392,7 @@ async def test_flat_library_access_confirmation_reservations_export_and_download
             version = await session.get(PacketVersionRecord, stored.version_id)
             version.library_released_at = datetime.now(UTC)
         confirmation = await library.access(player.id, stored.version_id, **args)
-        assert confirmation == {"confirmation_required": True, "fresh_unit_count": 1}
+        assert confirmation == {"confirmation_required": True, "fresh_unit_count": 3}
         async with database.transaction() as session:
             ids = await identities(session, stored.version_id)
             claim = PlayerExposureClaimRecord(
@@ -424,7 +424,7 @@ async def test_flat_library_access_confirmation_reservations_export_and_download
             ))
             assert outbox.payload["pages"] == json.loads(json.dumps(view["pages"]))
         card = (await library.list_packets(player.id))["items"][0]
-        assert card["total_play_unit_count"] == 1 and card["fresh_play_unit_count"] == 0
+        assert card["total_play_unit_count"] == 3 and card["fresh_play_unit_count"] == 0
         assert card["content_schema"] == FLAT_PACKET_SCHEMA
         assert card["question_count"] == 3
         with pytest.raises(PermissionError):
@@ -503,9 +503,10 @@ async def test_correction_reupload_substitution_and_pinned_snapshot_identities(d
             assert pinned.assignment_plan["question_revision_ids"] == [str(r) for _, r in old_ids]
             retained = await PostgresPacketRepository().get(session, original.version_id)
             assert retained.packet == original.packet
-            assert not await SevenOThreeXContentAdapter().available_play_units(
+            units = await SevenOThreeXContentAdapter().available_play_units(
                 session, [PacketSelection(corrected.version_id, 1)], [fixture.players[0].id],
             )
+            assert [unit.position for unit in units] == [2, 3]
         editor = await edit(service, fixture, assignment)
         editor["packet"]["questions"][0]["answer"] = "New substantive answer"
         await save(service, fixture, assignment, editor, {"questions.0.answer": "substitution"})
@@ -516,11 +517,10 @@ async def test_correction_reupload_substitution_and_pinned_snapshot_identities(d
             assert [logical for logical, _ in substituted_ids[1:]] == [
                 logical for logical, _ in old_ids[1:]
             ]
-            # Only the replaced identity was burnt for this player: substitution restores
-            # the entire packet, never a partial fresh subset.
+            # Substitution makes the question at the previously burnt position fresh.
             units = await SevenOThreeXContentAdapter().available_play_units(
                 session, [PacketSelection(adopted.adopted_version_id, 1)], [fixture.players[0].id],
             )
-            assert len(units) == 1 and len(units[0].question_revision_ids) == 3
+            assert [unit.position for unit in units] == [1, 2, 3]
     finally:
         await database.close()

@@ -426,9 +426,8 @@ describe("flat 7o3x game examination", () => {
     const openPlayer = vi.fn();
     const root = renderPlayerGame(flatGame, new I18n("en"), () => "—", { back: vi.fn(), openPlayer });
     expect(root.dataset.ruleset).toBe("7o3x");
-    // Real packet positions in play order, no invented theme/value headers.
     const headers = [...root.querySelectorAll(".player-game-flat thead th")].map((cell) => cell.textContent);
-    expect(headers).toEqual(["Participants", "3", "1", "2"]);
+    expect(headers).toEqual(["Participants", "1", "2", "3"]);
     const marks = [...root.querySelectorAll(".player-game-flat tbody tr")].map((row) =>
       [...row.querySelectorAll(".answer-mark")].map((cell) => cell.className));
     expect(marks[0]).toEqual([

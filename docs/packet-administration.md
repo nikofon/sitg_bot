@@ -105,8 +105,7 @@ over legacy `author`, and tester slots preserve namesakes. The parser rejects th
 1–4096. `schema` is required. `content_packet_from_data` dispatches the explicit schema;
 missing schema remains legacy SI. `packet_data` is the editable/stored projection and
 omits flat question values entirely (including null). SI parsing/serialization is unchanged.
-JSON uploads can still batch multiple packet objects into independent drafts; batching does
-not permit multiple packets in a 7o3x game. Upload eligibility advertises only `.json` for
+JSON uploads can batch multiple packet objects into independent drafts. Upload eligibility advertises only `.json` for
 7o3x and supplies `upload_prompt`; DOCX/PDF intake reports a JSON-only error before any SI
 converter runs. No new document parser is implemented.
 
@@ -118,12 +117,9 @@ manager authorization, assignment propagation/branching, immutable historical re
 author bindings and ordered tester bindings. Flat warnings retain author, form/source,
 duplicate and published-similarity checks but never suggest SI theme counts.
 
-`SevenOThreeXContentAdapter` is same-version (`7o3x`, 1), but not in the default registry.
-It projects one play unit for the entire ordered packet using real logical/revision IDs.
-Any reserved/burnt question for any participant, or any participant's packet block, removes
-the entire unit; no fresh subset is returned. The shared global `question` claim namespace,
-transactional filtering and cache isolation remain in use. Successful-start burns belong
-to execution integration; this backend does not make game creation operational.
+`SevenOThreeXContentAdapter` projects one play unit per ordered question placement.
+Reservations and burns exclude individual questions from play, and any participant's
+packet block excludes all questions in that packet.
 
 Flat library pages have `kind: questions`, `content_schema`, and ordered `questions`, with
 `position`, revision `id`, `logical_id` and author IDs; they have no synthetic title or value.
@@ -133,8 +129,8 @@ or theme headings; export support is not document-import support. Library respon
 include ruleset/content context, and question statistics filter the originating ruleset.
 The current SI author profile's counts remain SI-only; shared author-link attribution and
 exposure enumeration also find flat placements. Full flat profile statistics are not added.
-The [ruleset foundation](game-rulesets.md#7o3x-v1-foundation-not-activated) defines the
-whole-packet planning and question-identity contract for execution integration.
+See the [7o3x ruleset](game-rulesets.md#7o3x-v1-backend-ladder-only-activated) for assignment
+and exposure behavior.
 
 ## Initial import and verification
 

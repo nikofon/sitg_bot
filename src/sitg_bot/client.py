@@ -1042,12 +1042,15 @@ class InteractiveConsole:
                 )
         else:
             print("Selected packets: none")
+        settings = lobby.get("settings", {})
+        requested = settings.get("theme_count", "-")
+        if "question_count" in settings:
+            requested = settings["question_count"] or "all fresh questions"
         print(
-            f"Play units requested: {lobby.get('settings', {}).get('theme_count', '-')}; "
+            f"Play units requested: {requested}; "
             f"available fresh: {lobby.get('available_play_unit_count', '-')}; "
             f"violations: {lobby.get('validation_violations') or '-'}"
         )
-        settings = lobby.get("settings", {})
         if settings:
             speed = settings.get("question_token_delay")
             speed_text = "instantaneous" if speed == 0 else f"{speed:g}s/token"
@@ -1447,11 +1450,13 @@ class InteractiveConsole:
         if name in {"pausing_allowed", "question_fully_read_indication"}:
             return InteractiveConsole._boolean_value(value)
         if name in {
-            "question_token_target_chars", "theme_count",
+            "question_token_target_chars", "theme_count", "question_count",
             "correct_target", "incorrect_target", "minimum_players", "maximum_players",
         }:
             if name == "theme_count" and value.strip().casefold() == "max":
                 return "max"
+            if name == "question_count" and value.strip().casefold() == "all":
+                return None
             return int(value)
         if name == "question_values":
             try:

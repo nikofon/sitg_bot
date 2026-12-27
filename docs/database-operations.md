@@ -60,6 +60,8 @@ chain require an intentional reset; stamping them with this revision is unsuppor
 Subsequent schema changes require new ordered migrations.
 
 Run `alembic upgrade head` against the server database before restarting after an update.
+Revision `0027_7o3x_question_selection` updates the 7o3x descriptor for per-question
+selection and the `question_count` setting. Existing assignments keep their stored rounds.
 Revision `0026_bananza_continuation` adds the persisted automatic Bananza flag and each
 answer's competitive/practice scope. Historical games default to no continuation and historical
 answers remain competitive; migration/read recovery never reopens finished games. Practice

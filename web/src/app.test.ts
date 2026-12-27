@@ -748,24 +748,24 @@ describe("MiniAppShell", () => {
     });
   });
 
-  it("renders flat 7o3x lobby settings with targets and without SI demos or theme categories", async () => {
+  it("renders flat 7o3x lobby settings and saves the question count", async () => {
     const flatNames = [
       "correct_target", "incorrect_target", "ready_delay", "message_delay",
       "question_token_delay", "question_token_target_chars", "question_fully_read_indication",
       "buzz_timer_countdown_delay", "buzz_timeout", "answer_timeout", "between_questions_delay",
-      "pausing_allowed", "minimum_players", "maximum_players",
+      "pausing_allowed", "minimum_players", "maximum_players", "question_count",
     ];
     const integerNames = new Set(["correct_target", "incorrect_target", "minimum_players",
-      "maximum_players", "question_token_target_chars"]);
+      "maximum_players", "question_token_target_chars", "question_count"]);
     const booleanNames = new Set(["pausing_allowed", "question_fully_read_indication"]);
     const flatValues: Record<string, unknown> = {
       correct_target: 7, incorrect_target: 3, ready_delay: 3, message_delay: 3,
       question_token_delay: 0.6, question_token_target_chars: 18,
       question_fully_read_indication: true, buzz_timer_countdown_delay: 0, buzz_timeout: 10,
       answer_timeout: 15, between_questions_delay: 3, pausing_allowed: true,
-      minimum_players: 4, maximum_players: 4,
+      minimum_players: 4, maximum_players: 4, question_count: null,
     };
-    const { root } = lobbyShell("settings", {
+    const { root, fetcher } = lobbyShell("settings", {
       settings: flatValues,
       mutable_parameters: flatNames,
       setting_descriptors: flatNames.map((name) => ({
@@ -789,6 +789,16 @@ describe("MiniAppShell", () => {
     expect(correct.value).toBe("7");
     expect(root.textContent).toContain("Correct answers to win");
     expect(root.textContent).toContain("Incorrect answers to lose");
+    const count = root.querySelector<HTMLInputElement>('input[name="setting:question_count"]')!;
+    expect(count.placeholder).toBe("All fresh questions");
+    count.value = "18";
+    root.querySelector("form.settings-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => {
+      const call = fetcher.mock.calls.find(([url]) => String(url).endsWith("/settings"));
+      expect(JSON.parse(String(call?.[1]?.body))).toEqual({
+        expected_version: 7, changes: { question_count: 18 },
+      });
+    });
     // No SI-only controls leak into the flat form.
     expect(root.querySelector('input[name="setting:theme_count"]')).toBeNull();
     expect(root.querySelector('input[name="setting:question_values"]')).toBeNull();
@@ -1135,8 +1145,8 @@ describe("MiniAppShell", () => {
         members: [{ display_name: "Alice", role: "player", ready: true }],
         selected_packets: [{
           packet_id: "f1", name: "Flat One", lead_author: "A", year: 2021,
-          fresh_play_unit_count: 1, total_play_unit_count: 1, playable_for_all: true,
-          content_schema: "7o3x.packet.v1", question_count: 12, whole_packet_fresh: true,
+          fresh_play_unit_count: 8, total_play_unit_count: 12, playable_for_all: true,
+          content_schema: "7o3x.packet.v1", question_count: 12, whole_packet_fresh: false,
         }],
         is_member: true, viewer_role: "player", viewer_manages: false,
       }],
@@ -1158,10 +1168,7 @@ describe("MiniAppShell", () => {
     await vi.waitFor(() => expect(root.textContent).toContain("Flat Cup"));
     // Game card shows the pinned ruleset identity.
     expect(root.textContent).toContain("7o3x v1");
-    // Flat lobby packet shows question count + whole-packet freshness, not theme counters.
-    expect(root.textContent).toContain("Questions: 12");
-    expect(root.textContent).toContain("Fresh for every player");
-    expect(root.textContent).not.toContain("1/1");
+    expect(root.textContent).toContain("Fresh questions / total: 8/12");
   });
 
   it("renders a canonical access error without retrying a forbidden action", async () => {

@@ -172,7 +172,7 @@ from sitg_bot.services.token_requests import (
     TournamentTokenRequestService,
 )
 from sitg_bot.services.tournament_profiles import TournamentProfileService
-from sitg_bot.services.tournaments import TournamentService
+from sitg_bot.services.tournaments import PACKETS_PER_LOBBY_POLICY, TournamentService
 from sitg_bot.services.trust import TrustService
 from sitg_bot.storage.database import Database
 from sitg_bot.storage.models import (
@@ -1929,6 +1929,12 @@ class ApplicationGateway:
             "packet_catalogue_revision": packet_catalogue_revision,
             "poll_after_seconds": 5,
         }
+        if context.ruleset_key == "7o3x":
+            payload["minimum_packets"] = int(context.type_rules.get("minimum_packets", 1))
+            payload["maximum_packets"] = (
+                context.type_rules.get("maximum_packets")
+                if context.policies.get(PACKETS_PER_LOBBY_POLICY) == "any" else 1
+            )
         for member in payload["members"]:
             member_ratings = ratings.get(member["telegram_user_id"], {})
             member["global_rating"] = member_ratings.get("global_rating")
@@ -2105,6 +2111,8 @@ class ApplicationGateway:
                 "classic_participants_required",
             }
             reason = error.reason if error.reason in known_reasons else "invalid"
+            if reason == "insufficient_fresh_content" and error.details.get("unit") == "question":
+                reason = "insufficient_fresh_questions"
             return GatewayError(
                 code=ErrorCode.VALIDATION_FAILED,
                 message_key=f"lobby.readiness.{reason}",

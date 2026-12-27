@@ -171,7 +171,7 @@ class PacketBlockService:
                         "content_schema": version.content_schema,
                         "question_count": question_counts.get(version.id),
                         "whole_packet_fresh": (
-                            fresh_by_version[version.id] == 1 and total == 1
+                            0 < total == fresh_by_version[version.id]
                             if version.content_schema == FLAT_PACKET_SCHEMA
                             else None
                         ),

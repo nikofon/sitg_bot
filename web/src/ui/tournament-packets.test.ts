@@ -211,30 +211,28 @@ describe("renderTournamentPackets flat 7o3x packets", () => {
 
   const flat: TournamentPacket[] = [
     { ...packet, packet_id: "f1", name: "Flat One", content_schema: "7o3x.packet.v1",
-      question_count: 12, fresh_play_unit_count: 1, total_play_unit_count: 1,
-      whole_packet_fresh: true },
+      question_count: 12, fresh_play_unit_count: 8, total_play_unit_count: 12,
+      whole_packet_fresh: false },
     { ...packet, packet_id: "f2", name: "Flat Two", content_schema: "7o3x.packet.v1",
-      question_count: 12, fresh_play_unit_count: 0, total_play_unit_count: 1,
+      question_count: 12, fresh_play_unit_count: 0, total_play_unit_count: 12,
       whole_packet_fresh: false },
     { ...packet, packet_id: "f3", name: "Flat Three", content_schema: "7o3x.packet.v1",
-      question_count: 14, fresh_play_unit_count: 0, total_play_unit_count: 1,
+      question_count: 14, fresh_play_unit_count: 0, total_play_unit_count: 14,
       whole_packet_fresh: false },
     { ...packet, packet_id: "f4", name: "Flat Four", content_schema: "7o3x.packet.v1",
-      question_count: 13, fresh_play_unit_count: 1, total_play_unit_count: 1,
+      question_count: 13, fresh_play_unit_count: 13, total_play_unit_count: 13,
       whole_packet_fresh: true },
   ];
 
-  it("shows question counts and whole-packet freshness, not theme counters", () => {
+  it("shows fresh and total question counts", () => {
     const root = renderTournamentPackets(flat, new I18n("en"), {}, vi.fn(), {
       viewInLibrary: vi.fn(), toggleBlock: vi.fn(),
     });
     const one = root.querySelector<HTMLElement>('[data-packet-id="f1"]')!;
-    expect(one.textContent).toContain("Questions");
-    expect(one.textContent).toContain("12");
-    expect(one.textContent).toContain("Fresh for every player");
-    expect(one.textContent).not.toContain("1 / 1");
+    expect(one.textContent).toContain("Fresh questions / total");
+    expect(one.textContent).toContain("8 / 12");
     const two = root.querySelector<HTMLElement>('[data-packet-id="f2"]')!;
-    expect(two.textContent).toContain("Already played");
+    expect(two.textContent).toContain("0 / 12");
   });
 
   it("offers exactly four question-count sort choices without theme-worded options", () => {
@@ -289,7 +287,7 @@ describe("renderTournamentPackets flat 7o3x packets", () => {
   });
 
   it("keeps grouped and ungrouped orders identical for all-fresh and all-played sets", () => {
-    const allFresh = flat.filter((item) => item.whole_packet_fresh);
+    const allFresh = flat.filter((item) => item.fresh_play_unit_count > 0);
     const root = renderTournamentPackets(allFresh, new I18n("en"), {}, vi.fn(), {
       viewInLibrary: vi.fn(), toggleBlock: vi.fn(),
     });
@@ -307,7 +305,7 @@ describe("renderTournamentPackets flat 7o3x packets", () => {
     sort.dispatchEvent(new Event("change", { bubbles: true }));
     expect(ids()).toEqual(["f1", "f4"]);
 
-    const allPlayed = flat.filter((item) => !item.whole_packet_fresh);
+    const allPlayed = flat.filter((item) => item.fresh_play_unit_count === 0);
     const playedRoot = renderTournamentPackets(allPlayed, new I18n("en"), {}, vi.fn(), {
       viewInLibrary: vi.fn(), toggleBlock: vi.fn(),
     });

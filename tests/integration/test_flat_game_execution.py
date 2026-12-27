@@ -95,9 +95,9 @@ async def test_whole_packet_materialization_permanent_burns_and_failed_join(exec
         assert [r.source_position for r in rounds] == list(range(1, 8))
         assert all(r.source_packet_version_id == stored.version_id for r in rounds)
         game = await session.get(GameRecord, assigned.id)
-        assert [str(r.question_revision_id) for r in rounds] == (
-            game.assignment_plan["play_units"][0]["question_revision_ids"]
-        )
+        assert [str(r.question_revision_id) for r in rounds] == [
+            unit["revision_id"] for unit in game.assignment_plan["play_units"]
+        ]
         assert await session.scalar(select(func.count()).select_from(GameThemeRecord).where(
             GameThemeRecord.game_id == assigned.id,
         )) == 0
@@ -833,7 +833,7 @@ async def test_flat_question_number_headers_are_spaced_by_message_delay(
 
 
 @pytest.mark.parametrize("state", ["reserved", "burnt"])
-async def test_any_question_conflict_for_any_player_blocks_whole_packet(execution, state):
+async def test_question_conflict_for_one_player_leaves_other_questions_fresh(execution, state):
     database, fixture, stored, games, lobbies = execution
     async with database.transaction() as session:
         units = await ADAPTERS.get("7o3x", 1).available_play_units(
@@ -844,6 +844,10 @@ async def test_any_question_conflict_for_any_player_blocks_whole_packet(executio
             player_id=fixture.players[1].id, packet_version_id=stored.version_id,
             claim_namespace=claim.namespace, claim_id=claim.identity, state=state,
         ))
+        policy = await session.scalar(select(TournamentPolicyVersionRecord).where(
+            TournamentPolicyVersionRecord.tournament_id == fixture.tournament_id,
+        ))
+        policy.default_parameters = {**policy.default_parameters, "question_count": 7}
     with pytest.raises(ValueError, match="insufficient_fresh_content"):
         await games.create_game(stored.version_id, list(fixture.inputs),
                                 tournament_id=fixture.tournament_id)
@@ -851,7 +855,56 @@ async def test_any_question_conflict_for_any_player_blocks_whole_packet(executio
     lobby = await lobbies.create_lobby(first, tournament_id=fixture.tournament_id)
     await lobbies.join(lobby.invitation_code, second)
     lobby = await lobbies.select_packet(lobby.id, first.telegram_user_id, stored.logical_id)
-    assert any(v["code"] == "insufficient_fresh_content" for v in lobby.validation_violations)
+    assert {
+        "code": "insufficient_fresh_content",
+        "details": {"required": 7, "available": 6, "unit": "question"},
+    } in lobby.validation_violations
+
+
+@pytest.mark.parametrize("policy_value", ["one", "any"])
+async def test_lobby_assigns_configured_questions_across_policy_allowed_packets(
+    execution, policy_value,
+):
+    database, fixture, stored, _, lobbies = execution
+    content = FlatPacket("Second packet", tuple(
+        Question(f"Different question {i}", f"Different answer {i}", "") for i in range(3)
+    ))
+    packets = PacketAdminService(database, rulesets=RULESETS)
+    other, assignment = await publish_flat(database, fixture, packets, content)
+    async with database.transaction() as session:
+        policy = await session.scalar(select(TournamentPolicyVersionRecord).where(
+            TournamentPolicyVersionRecord.tournament_id == fixture.tournament_id,
+        ))
+        policy.default_parameters = {**policy.default_parameters, "question_count": 8}
+        policy.policies = {**policy.policies, "packets_per_lobby": policy_value}
+        row = await session.get(TournamentPacketAssignmentRecord, assignment.id)
+        row.playable_by_members = True
+    creator = fixture.inputs[0]
+    lobby = await lobbies.create_lobby(creator, tournament_id=fixture.tournament_id)
+    await lobbies.select_packet(lobby.id, creator.telegram_user_id, stored.logical_id)
+    lobby = await lobbies.select_packet(lobby.id, creator.telegram_user_id, other.logical_id)
+    if policy_value == "one":
+        assert any(v["code"] == "tournament_packet_limit_exceeded"
+                   for v in lobby.validation_violations)
+        with pytest.raises(ValueError, match="tournament_packet_limit_exceeded"):
+            await lobbies.start(lobby.id, creator.telegram_user_id)
+        return
+    await lobbies.set_ready(lobby.id, creator.telegram_user_id)
+    game = (await lobbies.start(lobby.id, creator.telegram_user_id)).game
+    async with database.sessions() as session:
+        rounds = list(await session.scalars(select(QuestionRoundRecord).where(
+            QuestionRoundRecord.game_id == game.id,
+        ).order_by(QuestionRoundRecord.sequence)))
+        assert len(rounds) == 8
+        assert {row.source_packet_version_id for row in rounds} == {
+            stored.version_id, other.version_id,
+        }
+        claim_count = await session.scalar(
+            select(func.count()).select_from(PlayerExposureClaimRecord).where(
+                PlayerExposureClaimRecord.game_id == game.id,
+            )
+        )
+        assert claim_count == 8
 
 
 async def test_flat_execution_enforces_parameter_capacity_and_ladder_only(execution):

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import random
 import secrets
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Literal
 from uuid import UUID
@@ -19,7 +20,7 @@ from sitg_bot.domain.game_rulesets import (
     judge_text_answer,
 )
 from sitg_bot.domain.game_settings import MAX_PLAYERS
-from sitg_bot.domain.packet import FLAT_PACKET_SCHEMA, MAX_PACKET_QUESTIONS, FlatPacket, Packet
+from sitg_bot.domain.packet import FLAT_PACKET_SCHEMA, FlatPacket, Packet
 from sitg_bot.domain.seven_o_three_x_settings import SevenOThreeXSettings
 
 
@@ -110,62 +111,6 @@ def recalculate_answers(
 
 
 @dataclass(frozen=True, slots=True)
-class QuestionIdentity:
-    """A stored question placement, supplied in packet order by the content adapter."""
-
-    logical_id: UUID
-    revision_id: UUID
-
-
-def fresh_packet_unit(
-    unit: PlayUnit, unavailable_claims: Sequence[ExposureClaim], *, blocked: bool = False,
-) -> PlayUnit | None:
-    """Adapter filtering: one conflicting question invalidates the entire packet.
-
-    unavailable_claims is the union of live reservations and burns for all participants,
-    read in the caller's transaction. Observers are handled by the shared consent policy.
-    """
-    if blocked or set(unit.claims).intersection(unavailable_claims):
-        return None
-    return unit
-
-
-def packet_play_unit(
-    *,
-    packet_id: UUID,
-    packet_version_id: UUID,
-    questions: Sequence[QuestionIdentity],
-    packet_order: int = 1,
-) -> PlayUnit:
-    """Same-version adapter seam: project the COMPLETE packet or return no unit.
-
-    The adapter must reject a blocked packet or ANY reserved/burnt question claim for
-    ANY participant. Never pass a fresh subset: the packet itself is the play unit,
-    while exposure remains question-based and globally canonical.
-    """
-    if not 1 <= len(questions) <= MAX_PACKET_QUESTIONS:
-        raise ValueError(f"A packet must contain 1–{MAX_PACKET_QUESTIONS} questions")
-    if len({question.logical_id for question in questions}) != len(questions):
-        raise ValueError("A packet must not repeat a logical question")
-    if len({question.revision_id for question in questions}) != len(questions):
-        raise ValueError("A packet must not repeat a question revision")
-    return PlayUnit(
-        kind="7o3x_packet",
-        logical_id=packet_id,
-        revision_id=packet_version_id,
-        packet_version_id=packet_version_id,
-        packet_order=packet_order,
-        position=1,
-        question_revision_ids=tuple(question.revision_id for question in questions),
-        claims=tuple(ExposureClaim("question", question.logical_id) for question in questions),
-        metadata=MappingProxyType({
-            "content_schema": FLAT_PACKET_SCHEMA,
-            "question_count": len(questions),
-        }),
-    )
-
-
-@dataclass(frozen=True, slots=True)
 class SevenOThreeXRuleset:
     """Parameter, content and assignment contract; composed into DEFAULT_RULESETS.
 
@@ -183,7 +128,7 @@ class SevenOThreeXRuleset:
     @property
     def parameter_definitions(self) -> tuple[ParameterDefinition, ...]:
         integer_names = {"correct_target", "incorrect_target", "minimum_players",
-                         "maximum_players", "question_token_target_chars"}
+                         "maximum_players", "question_token_target_chars", "question_count"}
         boolean_names = {"pausing_allowed", "question_fully_read_indication"}
         return tuple(ParameterDefinition(
             name,
@@ -224,7 +169,7 @@ class SevenOThreeXRuleset:
         self, *, player_count: int, packet_count: int,
         available_play_units: Sequence[PlayUnit], parameters: RulesetParameters,
     ) -> tuple[ValidationViolation, ...]:
-        self._settings(parameters)
+        settings = self._settings(parameters)
         violations: list[ValidationViolation] = []
         if (isinstance(player_count, bool) or not isinstance(player_count, int)
                 or not 1 <= player_count <= MAX_PLAYERS):
@@ -232,17 +177,18 @@ class SevenOThreeXRuleset:
                 "ruleset_player_limit_exceeded",
                 {"minimum": 1, "maximum": MAX_PLAYERS, "actual": player_count},
             ))
-        if packet_count != 1:
+        if packet_count < 1:
+            violations.append(ValidationViolation("packet_not_playable", {"reason": "missing"}))
+        if any(not self._valid_unit(unit) for unit in available_play_units):
             violations.append(ValidationViolation(
-                "ruleset_packet_limit_exceeded", {"required": 1, "actual": packet_count},
+                "packet_content_incompatible", {},
             ))
-        if not available_play_units:
+        available = len({unit.logical_id for unit in available_play_units})
+        required = settings.question_count or 1
+        if available < required:
             violations.append(ValidationViolation(
-                "insufficient_fresh_content", {"required": 1, "available": 0},
-            ))
-        elif len(available_play_units) != 1 or not self._valid_unit(available_play_units[0]):
-            violations.append(ValidationViolation(
-                "packet_content_incompatible", {"reason": "one_complete_flat_packet_required"},
+                "insufficient_fresh_content",
+                {"required": required, "available": available, "unit": "question"},
             ))
         return tuple(violations)
 
@@ -258,24 +204,33 @@ class SevenOThreeXRuleset:
         )
         if violations:
             raise ValueError(violations[0].code)
-        unit = available_play_units[0]
-        if unit.packet_version_id != packet_version_ids[0]:
+        selected = {version_id: order for order, version_id in enumerate(packet_version_ids)}
+        if len(selected) != len(packet_version_ids) or any(
+            unit.packet_version_id not in selected for unit in available_play_units
+        ):
             raise ValueError("packet_content_incompatible")
-        # Copy the adapter's inputs. A mutable adapter mapping cannot alter a stored plan.
-        frozen_unit = PlayUnit(
-            kind=unit.kind, logical_id=unit.logical_id, revision_id=unit.revision_id,
-            packet_version_id=unit.packet_version_id, packet_order=unit.packet_order,
-            position=unit.position, question_revision_ids=tuple(unit.question_revision_ids),
-            claims=tuple(unit.claims), metadata=MappingProxyType({
-                "content_schema": FLAT_PACKET_SCHEMA,
-                "question_count": len(unit.question_revision_ids),
-            }),
-        )
+
+        def placement(unit: PlayUnit) -> tuple[int, int]:
+            return selected[unit.packet_version_id], unit.position
+
+        unique: dict[UUID, PlayUnit] = {}
+        for unit in sorted(available_play_units, key=placement):
+            unique.setdefault(unit.logical_id, unit)
+        chosen = list(unique.values())
+        stored_seed = seed if seed is not None else secrets.token_hex(32)
+        if settings.question_count is not None and settings.question_count < len(chosen):
+            chosen = sorted(
+                random.Random(stored_seed).sample(chosen, settings.question_count), key=placement,
+            )
+        frozen_units = tuple(replace(
+            unit, question_revision_ids=(unit.revision_id,), claims=tuple(unit.claims),
+            metadata=MappingProxyType({"content_schema": FLAT_PACKET_SCHEMA}),
+        ) for unit in chosen)
         return AssignmentPlan(
             ruleset_key=self.key, ruleset_version=self.version,
             parameters=MappingProxyType(settings.to_dict()),
-            packet_version_ids=tuple(packet_version_ids), play_units=(frozen_unit,),
-            seed=seed if seed is not None else secrets.token_hex(32),
+            packet_version_ids=tuple(packet_version_ids), play_units=frozen_units,
+            seed=stored_seed,
             initial_state=MappingProxyType({
                 "phase": "lobby", "next_question": 0,
                 "exposure_boundary": "successful_start",
@@ -285,16 +240,11 @@ class SevenOThreeXRuleset:
     @staticmethod
     def _valid_unit(unit: PlayUnit) -> bool:
         return (
-            unit.kind == "7o3x_packet"
-            and unit.revision_id == unit.packet_version_id
-            and unit.position == 1
+            unit.kind == "7o3x_question"
+            and unit.position > 0
             and unit.metadata.get("content_schema") == FLAT_PACKET_SCHEMA
-            and 1 <= len(unit.question_revision_ids) <= MAX_PACKET_QUESTIONS
-            and unit.metadata.get("question_count") == len(unit.question_revision_ids)
-            and len(set(unit.question_revision_ids)) == len(unit.question_revision_ids)
-            and len(unit.claims) == len(unit.question_revision_ids)
-            and all(claim.namespace == "question" for claim in unit.claims)
-            and len(set(unit.claims)) == len(unit.claims)
+            and tuple(unit.question_revision_ids) == (unit.revision_id,)
+            and tuple(unit.claims) == (ExposureClaim("question", unit.logical_id),)
         )
 
     @staticmethod

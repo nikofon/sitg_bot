@@ -205,31 +205,28 @@ describe("renderLobbyPackets flat 7o3x packets", () => {
     selected_packets: [],
     packet_suggestions: [
       { packet_id: "f1", name: "Flat One", year: 2021, published_at: "2025-01-01T00:00:00Z",
-        lead_author: "A", authors: ["A"], fresh_play_unit_count: 1, total_play_unit_count: 1,
+        lead_author: "A", authors: ["A"], fresh_play_unit_count: 8, total_play_unit_count: 12,
         playable_for_all: true, content_schema: "7o3x.packet.v1", question_count: 12 },
       { packet_id: "f2", name: "Flat Two", year: 2020, published_at: "2024-01-01T00:00:00Z",
-        lead_author: "B", authors: ["B"], fresh_play_unit_count: 0, total_play_unit_count: 1,
+        lead_author: "B", authors: ["B"], fresh_play_unit_count: 0, total_play_unit_count: 10,
         playable_for_all: true, content_schema: "7o3x.packet.v1", question_count: 10 },
       { packet_id: "f3", name: "Flat Three", year: 2019, published_at: "2023-01-01T00:00:00Z",
-        lead_author: "C", authors: ["C"], fresh_play_unit_count: 0, total_play_unit_count: 1,
+        lead_author: "C", authors: ["C"], fresh_play_unit_count: 0, total_play_unit_count: 14,
         playable_for_all: true, content_schema: "7o3x.packet.v1", question_count: 14 },
       { packet_id: "f4", name: "Flat Four", year: 2018, published_at: "2022-01-01T00:00:00Z",
-        lead_author: "D", authors: ["D"], fresh_play_unit_count: 1, total_play_unit_count: 1,
+        lead_author: "D", authors: ["D"], fresh_play_unit_count: 13, total_play_unit_count: 13,
         playable_for_all: true, content_schema: "7o3x.packet.v1", question_count: 13 },
     ],
     available_actions: ["packet_select"],
   } as unknown as LobbyResource;
 
-  it("shows question counts and whole-packet freshness instead of theme counters", () => {
+  it("shows fresh and total question counts", () => {
     const root = renderLobbyPackets(flatLobby, new I18n("en"), {}, true, vi.fn()).element;
     const one = root.querySelector<HTMLElement>('[data-packet-id="f1"]')!;
-    expect(one.textContent).toContain("Questions");
-    expect(one.textContent).toContain("12");
-    expect(one.textContent).toContain("Fresh for every player");
-    expect(one.textContent).not.toContain("1 / 1");
+    expect(one.textContent).toContain("Fresh questions / total");
+    expect(one.textContent).toContain("8 / 12");
     const two = root.querySelector<HTMLElement>('[data-packet-id="f2"]')!;
-    expect(two.textContent).toContain("10");
-    expect(two.textContent).toContain("Already played");
+    expect(two.textContent).toContain("0 / 10");
   });
 
   it("offers exactly four question-count sort choices without theme-worded options", () => {

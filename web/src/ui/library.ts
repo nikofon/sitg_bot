@@ -67,8 +67,6 @@ export function renderLibrary(
       }, i18n.t(`library.${command}`));
       const detail = (key: MessageKey, value: string): HTMLElement => element("div", { className: "lobby-packet-detail" },
         element("dt", {}, i18n.t(key)), element("dd", {}, value || "—"));
-      // Flat 7o3x packets play as one whole-packet unit; a unit count would be a
-      // fake theme count, so cards show the real question count and packet freshness.
       const flat = packet.content_schema === FLAT_PACKET_SCHEMA;
       return element("article", { className: "resource-card lobby-packet-card", "data-packet-id": packet.version_id },
         element("h2", {}, packet.name),
@@ -77,13 +75,8 @@ export function renderLibrary(
           detail("lobby.packet_publication_year", packet.published_at.slice(0, 4)),
           detail("lobby.packet_lead_author", packet.lead_author),
           detail("lobby.packet_authors", packet.authors.join(", ")),
-          ...(flat
-            ? [
-              detail("library.questions_count", packet.question_count == null ? "" : String(packet.question_count)),
-              detail("library.packet_fresh_flat",
-                i18n.t((packet.fresh_play_unit_count ?? 0) > 0 ? "library.flat_fresh" : "library.flat_read")),
-            ]
-            : [detail("library.packet_fresh", `${packet.fresh_play_unit_count ?? 0} / ${packet.total_play_unit_count ?? 0}`)])),
+          detail(flat ? "library.packet_fresh_flat" : "library.packet_fresh",
+            `${packet.fresh_play_unit_count ?? 0} / ${packet.total_play_unit_count ?? 0}`)),
         element("ul", {}, ...packet.tournaments.map((tournament) => element("li", {},
           element("a", {
             href: `/tournaments?role=${tournament.role}&info=${encodeURIComponent(tournament.id)}`,

@@ -604,6 +604,7 @@
   "lobby.readiness.packet_not_playable": "Один из выбранных пакетов недоступен для игры. Проверьте доступ к пакетам турнира.",
   "lobby.readiness.packet_content_incompatible": "Выбранные пакеты несовместимы с параметрами игры. Измените пакеты или параметры.",
   "lobby.readiness.insufficient_fresh_content": "Недостаточно новых тем: доступно {available}, требуется {required}. Добавьте пакеты или уменьшите число тем.",
+  "lobby.readiness.insufficient_fresh_questions": "Недостаточно новых вопросов: доступно {available}, требуется {required}. Добавьте пакеты или уменьшите число вопросов.",
   "lobby.readiness.ruleset_player_limit_exceeded": "Число игроков не соответствует правилам игры.",
   "lobby.readiness.tournament_stage_closed": "На текущем этапе турнира нельзя начать игру.",
   "lobby.readiness.tournament_capacity_restriction": "Число игроков не соответствует ограничениям турнира.",

@@ -407,8 +407,6 @@ export interface LobbyPacket {
   blocked: boolean;
   total_play_unit_count: number;
   fresh_play_unit_count: number;
-  // Flat 7o3x packets carry their content schema and real question count; a
-  // flat play unit is the whole packet, so its 0/1 unit counts are never shown.
   content_schema?: string | null;
   question_count?: number | null;
   validation_violations: Array<{ code: string; details?: Record<string, unknown> }>;

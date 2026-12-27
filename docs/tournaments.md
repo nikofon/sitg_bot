@@ -167,7 +167,7 @@ The database registers two type descriptors:
 
 Game-ruleset compatibility is descriptor-driven: a type version's `compatible_rulesets`
 rule lists the ruleset keys it accepts, and creation, settings updates, and finalization
-recheck the pinned pair. The flat **7o3x** ruleset (one whole packet, a correct/
+recheck the pinned pair. The flat **7o3x** ruleset (a correct/
 incorrect counter pair, targets `correct_target=7` and `incorrect_target=3`) is
 Ladder-only: `tournament_parameters` rejects it for any other type even when a descriptor
 advertises compatibility, and 7o3x Classic is never creatable. Migration
@@ -278,14 +278,15 @@ block the game like Classic. The sentinel exists only for rulesets that own
 `theme_count`; a 7o3x tournament never stores it.
 
 Ruleset parameter sets are strictly ruleset-owned in both directions. A 7o3x tournament
-exposes only `SevenOThreeXSettings` fields: the two win/loss targets plus the applicable
-shared player limits, pause, token, buzz/answer and between-question timing settings.
+exposes the win/loss targets, `question_count`, and the applicable shared player limits,
+pause, token, buzz/answer and between-question timing settings.
 SI-only fields (question values, minus multiplier, theme count, and the SI theme-flow
 message timings) are absent from its setting descriptors and are rejected server-side by
 strict parameter parsing even when a stored mutability grant or client names them;
-hiding a control is presentation, never validation. Every 7o3x game uses exactly one
-whole packet and every question of it — that is an invariant, not a configurable theme
-count or multi-packet policy.
+hiding a control is presentation, never validation. Managers can set a question count and
+choose whether lobby hosts may override it. Leaving the count blank uses all fresh
+questions in the selection. The `packets_per_lobby` policy and tournament type limits
+govern whether 7o3x lobbies may select multiple packets.
 
 The manager and lobby settings screens group parameters into categories (number of
 players, theme count, question values, question appearance, message timings, and other

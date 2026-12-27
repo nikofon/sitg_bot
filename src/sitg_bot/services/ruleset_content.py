@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sitg_bot.domain.game_rulesets import ExposureClaim, PlayUnit
 from sitg_bot.domain.packet import FLAT_PACKET_SCHEMA, FlatPacket
-from sitg_bot.domain.seven_o_three_x import QuestionIdentity, packet_play_unit
 from sitg_bot.storage.models import (
     FlatPacketQuestionRecord,
     PacketQuestionRecord,
@@ -89,6 +88,7 @@ class RulesetContentAdapter(Protocol):
 class SIContentAdapter:
     key: str = "si"
     version: int = 1
+    _unit_placement = ThemeRevisionRecord
 
     async def library_pages(
         self, session: AsyncSession, packet_version_id: UUID
@@ -169,8 +169,8 @@ class SIContentAdapter:
             count = int(
                 await session.scalar(
                     select(func.count())
-                    .select_from(ThemeRevisionRecord)
-                    .where(ThemeRevisionRecord.packet_version_id == packet_version_id)
+                    .select_from(self._unit_placement)
+                    .where(self._unit_placement.packet_version_id == packet_version_id)
                 )
                 or 0
             )
@@ -346,44 +346,44 @@ class SIContentAdapter:
 
 @dataclass(frozen=True, slots=True)
 class SevenOThreeXContentAdapter(SIContentAdapter):
-    """Shared transactional freshness/block filtering, one indivisible ordered packet."""
+    """Flat question placements with shared transactional freshness and block filtering."""
 
     key: str = "7o3x"
     version: int = 1
-
-    async def play_unit_count(self, session, packet_version_id):
-        layouts = await self._load_layouts(session, [packet_version_id])
-        return len(layouts[packet_version_id].units)
+    _unit_placement = FlatPacketQuestionRecord
 
     async def _load_layouts(self, session, version_ids):
-        versions = (await session.scalars(select(PacketVersionRecord).where(
-            PacketVersionRecord.id.in_(version_ids),
-            PacketVersionRecord.content_schema == FLAT_PACKET_SCHEMA,
-        ))).all()
         rows = (await session.execute(
-            select(FlatPacketQuestionRecord, QuestionRevisionRecord).join(
+            select(FlatPacketQuestionRecord, QuestionRevisionRecord.question_id).join(
                 QuestionRevisionRecord,
                 QuestionRevisionRecord.id == FlatPacketQuestionRecord.question_revision_id,
-            ).where(FlatPacketQuestionRecord.packet_version_id.in_([v.id for v in versions]))
+            ).join(
+                PacketVersionRecord,
+                PacketVersionRecord.id == FlatPacketQuestionRecord.packet_version_id,
+            ).where(
+                FlatPacketQuestionRecord.packet_version_id.in_(version_ids),
+                PacketVersionRecord.content_schema == FLAT_PACKET_SCHEMA,
+            )
             .order_by(FlatPacketQuestionRecord.packet_version_id, FlatPacketQuestionRecord.position)
         )).all()
-        questions = {version.id: [] for version in versions}
-        for placement, revision in rows:
+        questions: dict[UUID, list[PlayUnit]] = {version_id: [] for version_id in version_ids}
+        for placement, question_id in rows:
+            revision_id = placement.question_revision_id
             questions[placement.packet_version_id].append(
-                QuestionIdentity(revision.question_id, revision.id)
+                PlayUnit(
+                    kind="7o3x_question", logical_id=question_id, revision_id=revision_id,
+                    packet_version_id=placement.packet_version_id, packet_order=1,
+                    position=placement.position, question_revision_ids=(revision_id,),
+                    claims=(ExposureClaim("question", question_id),),
+                    metadata={"content_schema": FLAT_PACKET_SCHEMA},
+                )
             )
-        layouts = {version_id: _Layout((), frozenset()) for version_id in version_ids}
-        for version in versions:
-            if not questions[version.id]:
-                continue
-            unit = packet_play_unit(
-                packet_id=version.packet_id, packet_version_id=version.id,
-                questions=questions[version.id],
-            )
-            layouts[version.id] = _Layout((unit,), frozenset(
-                (claim.namespace, claim.identity) for claim in unit.claims
+        return {
+            version_id: _Layout(tuple(units), frozenset(
+                ("question", unit.logical_id) for unit in units
             ))
-        return layouts
+            for version_id, units in questions.items()
+        }
 
     async def library_pages(self, session, packet_version_id):
         stored = await PostgresPacketRepository().get(session, packet_version_id)

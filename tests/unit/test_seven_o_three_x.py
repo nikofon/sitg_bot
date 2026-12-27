@@ -4,7 +4,7 @@ from uuid import UUID
 
 import pytest
 
-from sitg_bot.domain.game_rulesets import ExposureClaim
+from sitg_bot.domain.game_rulesets import ExposureClaim, PlayUnit
 from sitg_bot.domain.game_settings import MAX_PLAYERS, GameSettings
 from sitg_bot.domain.packet import (
     FLAT_PACKET_SCHEMA,
@@ -18,10 +18,7 @@ from sitg_bot.domain.packet import (
 from sitg_bot.domain.seven_o_three_x import (
     AnswerCounts,
     EffectiveAnswer,
-    QuestionIdentity,
     SevenOThreeXRuleset,
-    fresh_packet_unit,
-    packet_play_unit,
     ranking_key,
     recalculate_answers,
 )
@@ -50,12 +47,13 @@ def flat_data():
     }
 
 
-def unit():
-    # Deliberately non-sorted UUIDs: order comes from placements, never UUIDs or a seed.
-    return packet_play_unit(
-        packet_id=UUID(int=1), packet_version_id=UUID(int=2),
-        questions=(QuestionIdentity(UUID(int=30), UUID(int=40)),
-                   QuestionIdentity(UUID(int=10), UUID(int=20))),
+def unit(logical=30, revision=40, packet_version=2, position=1):
+    return PlayUnit(
+        kind="7o3x_question", logical_id=UUID(int=logical), revision_id=UUID(int=revision),
+        packet_version_id=UUID(int=packet_version), packet_order=1, position=position,
+        question_revision_ids=(UUID(int=revision),),
+        claims=(ExposureClaim("question", UUID(int=logical)),),
+        metadata={"content_schema": FLAT_PACKET_SCHEMA},
     )
 
 
@@ -141,6 +139,8 @@ def test_settings_defaults_updates_schema_and_shared_limits():
     definitions = {d.name: d.value_type for d in ruleset.parameter_definitions}
     assert definitions.keys() == settings.to_dict().keys()
     assert definitions["correct_target"] == definitions["incorrect_target"] == "integer"
+    assert definitions["question_count"] == "integer"
+    assert settings.question_count is None
     assert definitions["question_fully_read_indication"] == "boolean"
     assert definitions["answer_timeout"] == "number"
     assert not {"theme_count", "question_values", "minus_multiplier"} & definitions.keys()
@@ -161,6 +161,7 @@ def test_settings_defaults_updates_schema_and_shared_limits():
     {"question_token_delay": True}, {"question_token_target_chars": 201},
     {"pausing_allowed": 1}, {"question_values": [1]}, {"theme_count": "max"},
     {"minus_multiplier": 1}, {"game_start_to_first_theme_delay": 3},
+    {"question_count": 0}, {"question_count": True}, {"question_count": 2.5},
 ])
 def test_settings_reject_invalid_or_inapplicable_parameters(changes):
     with pytest.raises(ValueError):
@@ -187,16 +188,15 @@ def test_editor_and_content_contract_are_flat_and_json_only():
     assert DEFAULT_RULESETS.get("7o3x", 1) == ruleset
 
 
-def test_assignment_uses_every_question_in_placement_order_independent_of_seed():
+def test_assignment_defaults_to_all_fresh_questions_in_placement_order():
     ruleset = SevenOThreeXRuleset()
-    source = unit()
+    sources = (unit(), unit(10, 20, position=3))
     plans = [ruleset.prepare_assignment(
-        player_count=2, packet_version_ids=(source.packet_version_id,),
-        available_play_units=(source,), parameters=ruleset.parameters(), seed=seed,
+        player_count=2, packet_version_ids=(sources[0].packet_version_id,),
+        available_play_units=sources[::-1], parameters=ruleset.parameters(), seed=seed,
     ) for seed in ("one", "two")]
     for plan in plans:
-        assert plan.play_units == (source,)
-        assert plan.play_units[0].question_revision_ids == (UUID(int=40), UUID(int=20))
+        assert plan.play_units == sources
         assert plan.claims == (ExposureClaim("question", UUID(int=30)),
                                ExposureClaim("question", UUID(int=10)))
         assert plan.initial_state["exposure_boundary"] == "successful_start"
@@ -204,6 +204,23 @@ def test_assignment_uses_every_question_in_placement_order_independent_of_seed()
         assert plan.to_dict()["ruleset_version"] == 1
         assert json.loads(json.dumps(plan.to_dict())) == plan.to_dict()
     assert plans[0].play_units == plans[1].play_units
+
+
+def test_assignment_draws_configured_count_across_packets_reproducibly():
+    ruleset = SevenOThreeXRuleset()
+    sources = (unit(), unit(10, 20, position=3), unit(50, 60, packet_version=3))
+    args = {
+        "player_count": 2, "packet_version_ids": (UUID(int=3), UUID(int=2)),
+        "parameters": SevenOThreeXSettings(question_count=2), "seed": "fixed",
+    }
+    plan = ruleset.prepare_assignment(available_play_units=sources, **args)
+    reordered = ruleset.prepare_assignment(available_play_units=sources[::-1], **args)
+    assert plan == reordered
+    assert len(plan.play_units) == len(plan.claims) == 2
+    across_packets = ruleset.prepare_assignment(
+        available_play_units=(sources[0], sources[2]), **args,
+    )
+    assert across_packets.play_units == (sources[2], sources[0])
 
 
 def test_assignment_is_immutable_and_defensively_copies_adapter_inputs():
@@ -214,22 +231,25 @@ def test_assignment_is_immutable_and_defensively_copies_adapter_inputs():
         available_play_units=(source,), parameters=ruleset.parameters(), seed="fixed",
     )
     snapshot = plan.to_dict()
-    source.metadata["question_count"] = 999
+    source.metadata["content_schema"] = "changed"
     snapshot["parameters"]["correct_target"] = 99
-    snapshot["play_units"][0]["metadata"]["question_count"] = 99
+    snapshot["play_units"][0]["metadata"]["content_schema"] = "changed"
     assert plan.parameters["correct_target"] == 7
-    assert plan.play_units[0].metadata["question_count"] == 2
+    assert plan.play_units[0].metadata["content_schema"] == FLAT_PACKET_SCHEMA
     for mapping in (plan.parameters, plan.initial_state, plan.play_units[0].metadata):
         with pytest.raises(TypeError):
             mapping["injected"] = 1
 
 
-@pytest.mark.parametrize("count", [0, 2])
-def test_assignment_rejects_not_exactly_one_packet(count):
+@pytest.mark.parametrize(("versions", "code"), [
+    ((), "packet_not_playable"),
+    ((UUID(int=2), UUID(int=2)), "packet_content_incompatible"),
+])
+def test_assignment_rejects_missing_or_duplicate_packet_versions(versions, code):
     ruleset = SevenOThreeXRuleset()
-    with pytest.raises(ValueError, match="ruleset_packet_limit_exceeded"):
+    with pytest.raises(ValueError, match=code):
         ruleset.prepare_assignment(
-            player_count=1, packet_version_ids=(UUID(int=2),) * count,
+            player_count=1, packet_version_ids=versions,
             available_play_units=(unit(),), parameters=ruleset.parameters(),
         )
 
@@ -245,10 +265,10 @@ def test_planning_reuses_platform_player_hard_cap(count):
 
 
 @pytest.mark.parametrize("units", [
-    (), (unit(), unit()), (replace(unit(), kind="si_theme"),),
+    (), (replace(unit(), kind="si_theme"),),
     (replace(unit(), question_revision_ids=()),),
     (replace(unit(), claims=(ExposureClaim("theme", UUID(int=30)),)),),
-    (replace(unit(), metadata={"content_schema": FLAT_PACKET_SCHEMA, "question_count": 3}),),
+    (replace(unit(), metadata={"content_schema": "si.packet.v1"}),),
     (replace(unit(), packet_version_id=UUID(int=999)),),
 ])
 def test_assignment_rejects_unavailable_partial_or_wrong_packet_units(units):
@@ -260,41 +280,14 @@ def test_assignment_rejects_unavailable_partial_or_wrong_packet_units(units):
         )
 
 
-def test_adapter_freshness_is_all_or_nothing_and_question_based():
-    source = unit()
-    assert fresh_packet_unit(source, ()) == source
-    assert fresh_packet_unit(source, (ExposureClaim("theme", UUID(int=30)),)) == source
-    assert fresh_packet_unit(source, (ExposureClaim("question", UUID(int=999)),)) == source
-    assert fresh_packet_unit(source, (source.claims[0],)) is None
-    assert fresh_packet_unit(source, (source.claims[1],)) is None
-    assert fresh_packet_unit(source, (), blocked=True) is None
-    assert SevenOThreeXRuleset().validate_lobby(
-        player_count=1, packet_count=1, available_play_units=(),
-        parameters=SevenOThreeXSettings(),
-    )[0].code == "insufficient_fresh_content"
-
-
-def test_correction_preserves_canonical_identity_and_substitution_changes_it():
-    original = unit()
-    corrected = packet_play_unit(
-        packet_id=original.logical_id, packet_version_id=UUID(int=3),
-        questions=(QuestionIdentity(UUID(int=30), UUID(int=41)),
-                   QuestionIdentity(UUID(int=10), UUID(int=21))),
+def test_validation_counts_distinct_fresh_questions():
+    (violation,) = SevenOThreeXRuleset().validate_lobby(
+        player_count=1, packet_count=2,
+        available_play_units=(unit(), unit(revision=41, packet_version=3)),
+        parameters=SevenOThreeXSettings(question_count=2),
     )
-    assert corrected.claims == original.claims
-    assert corrected.question_revision_ids != original.question_revision_ids
-    substituted = packet_play_unit(
-        packet_id=original.logical_id, packet_version_id=UUID(int=4),
-        questions=(QuestionIdentity(UUID(int=31), UUID(int=42)),
-                   QuestionIdentity(UUID(int=10), UUID(int=21))),
-    )
-    assert substituted.claims[0] != original.claims[0]
-    assert substituted.claims[1] == original.claims[1]
-    with pytest.raises(ValueError, match="repeat a logical question"):
-        packet_play_unit(packet_id=UUID(int=1), packet_version_id=UUID(int=2), questions=(
-            QuestionIdentity(UUID(int=3), UUID(int=4)),
-            QuestionIdentity(UUID(int=3), UUID(int=5)),
-        ))
+    assert violation.code == "insufficient_fresh_content"
+    assert violation.details == {"required": 2, "available": 1, "unit": "question"}
 
 
 def test_counters_and_terminal_thresholds_have_no_point_values():

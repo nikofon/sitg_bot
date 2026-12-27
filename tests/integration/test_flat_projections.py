@@ -344,7 +344,7 @@ async def test_ladder_7o3x_creation_settings_finalization_and_listings(database_
         await database.close()
 
 
-async def test_lobby_settings_strictness_and_whole_packet_metadata(database_url):
+async def test_lobby_settings_strictness_and_fresh_question_counts(database_url):
     database = Database(database_url)
     try:
         fixture, packets = await flat_fixture(database, player_count=3)
@@ -360,7 +360,7 @@ async def test_lobby_settings_strictness_and_whole_packet_metadata(database_url)
                 minimum_players=1, maximum_players=3,
             ).to_dict()
             # A stored grant naming an SI-only field must not make it acceptable.
-            policy.player_mutable_parameters = ["theme_count", "correct_target"]
+            policy.player_mutable_parameters = ["theme_count", "correct_target", "question_count"]
             assignment = await session.get(type(assignment), assignment.id)
             assignment.discoverable_by_members = True
             assignment.playable_by_members = True
@@ -381,9 +381,10 @@ async def test_lobby_settings_strictness_and_whole_packet_metadata(database_url)
                 lobby.id, creator.telegram_user_id, {"question_values": [10, 20]}
             )
         updated = await lobbies.set_settings(
-            lobby.id, creator.telegram_user_id, {"correct_target": 4}
+            lobby.id, creator.telegram_user_id, {"correct_target": 4, "question_count": 4}
         )
         assert updated.settings.correct_target == 4
+        assert updated.settings.question_count == 4
 
         await lobbies.join(lobby.invitation_code, fixture.inputs[1])
         lobby = await lobbies.select_packet(
@@ -392,11 +393,9 @@ async def test_lobby_settings_strictness_and_whole_packet_metadata(database_url)
         card = lobby.selected_packets[0]
         assert card.content_schema == FLAT_PACKET_SCHEMA
         assert card.question_count == 5
-        assert (card.total_play_unit_count, card.fresh_play_unit_count) == (1, 1)
+        assert (card.total_play_unit_count, card.fresh_play_unit_count) == (5, 5)
         assert card.whole_packet_fresh is True
 
-        # One burnt question for one member invalidates the entire packet unit;
-        # the real question count metadata stays intact.
         async with database.transaction() as session:
             rows = await identities(session, stored.version_id)
             session.add(PlayerExposureClaimRecord(
@@ -406,7 +405,7 @@ async def test_lobby_settings_strictness_and_whole_packet_metadata(database_url)
             ))
         lobby = await lobbies.get(lobby.id)
         card = lobby.selected_packets[0]
-        assert (card.total_play_unit_count, card.fresh_play_unit_count) == (1, 0)
+        assert (card.total_play_unit_count, card.fresh_play_unit_count) == (5, 4)
         assert card.whole_packet_fresh is False
         assert card.question_count == 5
 
@@ -426,7 +425,7 @@ async def test_lobby_settings_strictness_and_whole_packet_metadata(database_url)
                     if UUID(entry["version_id"]) == stored.version_id)
         assert item["content_schema"] == FLAT_PACKET_SCHEMA
         assert item["question_count"] == 5
-        assert item["total_play_unit_count"] == 1
+        assert item["total_play_unit_count"] == 5
         assert item["whole_packet_fresh"] is True
     finally:
         await database.close()

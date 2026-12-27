@@ -260,23 +260,18 @@ describe("library", () => {
     expect(root.querySelector(".library-page")!.textContent).not.toContain("Theme:");
   });
 
-  it("shows flat cards with question counts and whole-packet freshness, keeping SI theme counters", () => {
+  it("shows fresh and total counts for questions and themes", () => {
     const flat: LibraryPacket = { ...packet, version_id: "flat", name: "Flat packet",
       content_schema: "7o3x.packet.v1", ruleset_key: "7o3x", ruleset_version: 1,
-      question_count: 48, fresh_play_unit_count: 1, total_play_unit_count: 1 };
+      question_count: 48, fresh_play_unit_count: 15, total_play_unit_count: 48 };
     const readFlat: LibraryPacket = { ...flat, version_id: "flat-read", fresh_play_unit_count: 0 };
     const root = renderLibrary([flat, readFlat, packet], new I18n("en"), {}, vi.fn(), vi.fn(), vi.fn());
     const card = (id: string): HTMLElement =>
       root.querySelector<HTMLElement>(`article[data-packet-id="${id}"]`)!;
-    expect(card("flat").textContent).toContain("Questions");
-    expect(card("flat").textContent).toContain("48");
-    expect(card("flat").textContent).toContain("Whole-packet freshness");
-    expect(card("flat").textContent).toContain("Fresh for you");
-    expect(card("flat").textContent).not.toContain("1 / 1");
-    expect(card("flat").textContent).not.toContain("Themes fresh");
-    expect(card("flat-read").textContent).toContain("Already read");
+    expect(card("flat").textContent).toContain("Questions fresh for you / total");
+    expect(card("flat").textContent).toContain("15 / 48");
+    expect(card("flat-read").textContent).toContain("0 / 48");
     expect(card("version").textContent).toContain("Themes fresh for you / total");
     expect(card("version").textContent).toContain("3 / 5");
-    expect(card("version").textContent).not.toContain("Whole-packet freshness");
   });
 });

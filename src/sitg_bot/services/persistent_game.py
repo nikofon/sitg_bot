@@ -415,17 +415,22 @@ class PersistentGameService:
         session: AsyncSession, game: GameRecord, plan: AssignmentPlan,
     ) -> None:
         """Both assignment paths pin the same ordered provenance, never fake SI content."""
+        flat_placements = {}
+        if plan.ruleset_key == "7o3x":
+            flat_placements = {
+                (row.packet_version_id, row.position): row.question_revision_id
+                for row in await session.scalars(select(FlatPacketQuestionRecord).where(
+                    FlatPacketQuestionRecord.packet_version_id.in_(
+                        {unit.packet_version_id for unit in plan.play_units}
+                    ),
+                ))
+            }
         sequence = 0
         for position, unit in enumerate(plan.play_units, 1):
             if plan.ruleset_key == "7o3x":
-                placements = tuple(await session.scalars(
-                    select(FlatPacketQuestionRecord)
-                    .where(FlatPacketQuestionRecord.packet_version_id == unit.packet_version_id)
-                    .order_by(FlatPacketQuestionRecord.position)
-                ))
-                if tuple(p.question_revision_id for p in placements) != unit.question_revision_ids:
-                    raise ValueError("one_complete_flat_packet_required")
-                questions = [(p.position, p.question_revision_id) for p in placements]
+                if flat_placements.get((unit.packet_version_id, unit.position)) != unit.revision_id:
+                    raise ValueError("packet_content_incompatible")
+                questions = [(unit.position, unit.revision_id)]
             else:
                 session.add(GameThemeRecord(
                     game_id=game.id, theme_revision_id=unit.revision_id,

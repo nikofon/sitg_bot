@@ -124,20 +124,17 @@ and execution tests additionally cover explicit same-version registry injection.
 - `FlatPacket` holds ordered `questions`, without themes or question values. The shared
   `Question` fields and answer-matching logic are reused; `value=None` is internal only
   and is omitted from flat JSON. SI still requires integer values and retains its JSON shape.
-- `SevenOThreeXSettings` exposes `correct_target=7`, `incorrect_target=3`, shared ready/message,
+- `SevenOThreeXSettings` exposes `correct_target=7`, `incorrect_target=3`, `question_count`, shared ready/message,
   reveal, buzz, answer and between-question timings, pause permission and player limits.
   The existing 12-player hard cap and shared setting validation apply. Targets are positive
   integers, independent of packet length. Player defaults remain four; policy controls
   defaults/overrides, and tournament types can narrow capacity. SI-specific parameters are absent.
-- `packet_play_unit` projects one **complete packet** with ordered pinned question revisions
-  and canonical `question` claims using logical question IDs. `fresh_packet_unit` returns
-  that entire unit or none if any participant's reservation/burn conflicts, or the packet is
-  blocked. `SevenOThreeXContentAdapter` supplies this projection from ordered immutable
-  `flat_packet_questions` placements, reusing transactional global claims, block filtering
-  and database-scoped caches. It never returns a fresh subset.
-- `prepare_assignment` requires exactly one selected packet and one compatible whole-packet
-  unit. It retains every question in placement order, independent of seed, snapshots all
-  parameters, and defensively freezes its plan mappings. Initial state contains `phase=lobby`,
+- `SevenOThreeXContentAdapter` projects each immutable `flat_packet_questions` placement
+  as one play unit with a canonical `question` claim. A participant's reservation or
+  burn excludes that question. A packet block excludes all its questions.
+- Assignment draws the configured number of distinct fresh questions from the selected
+  packets with a stored seed. An unset count uses all fresh questions. Play follows
+  packet selection order and question placement order. Initial state contains `phase=lobby`,
   zero-based `next_question=0` and `exposure_boundary=successful_start`. Execution must burn
   every planned question for participants and consenting observers in the successful lobby
   start/assignment transaction, not at an SI theme-list announcement. Both start paths implement
@@ -156,8 +153,8 @@ When every actual game player (including disconnected competitors, excluding obs
 has a competitive won/lost outcome, **Bananza** activates automatically. It is a persisted,
 one-way continuation phase, not another tournament setting. All active, joined players regain
 buzz eligibility, subject to the normal once-per-question, reveal, pause and accepted-buzz
-rules. Remaining packet questions continue with ordinary deadlines; competitive terminal
-outcomes alone never end the packet. A localized notice explains that everyone can keep
+rules. Remaining assigned questions continue with ordinary deadlines. A localized
+notice explains that everyone can keep
 playing without affecting the final results.
 
 Bananza attempts retain judgments, content history and exposure, but persist

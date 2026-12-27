@@ -20,7 +20,6 @@ from sitg_bot.storage.models import (
     AnswerAttemptRecord,
     AppealRecord,
     AuthorRecord,
-    FlatPacketQuestionRecord,
     GameRecord,
     GameRulesetVersionRecord,
     PacketVersionRecord,
@@ -131,6 +130,7 @@ class PacketLibraryService:
                     available = await adapter.available_play_units(
                         session, [PacketSelection(version.id, 1)], [player_id]
                     )
+                    total = await adapter.play_unit_count(session, version.id)
                     cards[version.id] = {
                         "packet_id": str(version.packet_id), "version_id": str(version.id),
                         "name": version.name, "year": version.year,
@@ -141,18 +141,10 @@ class PacketLibraryService:
                         "lead_author": lead.display_name if lead else "",
                         "authors": authors, "tournaments": [],
                         "fresh_play_unit_count": len(available),
-                        "total_play_unit_count": await adapter.play_unit_count(
-                            session, version.id
-                        ),
+                        "total_play_unit_count": total,
                     }
                     if version.content_schema == FLAT_PACKET_SCHEMA:
-                        # Flat play units are whole packets; cards need the real
-                        # question count for meaningful metadata presentation.
-                        cards[version.id]["question_count"] = int(await session.scalar(
-                            select(func.count()).select_from(FlatPacketQuestionRecord).where(
-                                FlatPacketQuestionRecord.packet_version_id == version.id
-                            )
-                        ) or 0)
+                        cards[version.id]["question_count"] = total
             for card in cards.values():
                 visible = select(TournamentRecord).join(TournamentPacketAssignmentRecord).where(
                     TournamentPacketAssignmentRecord.packet_id == UUID(card["packet_id"]),

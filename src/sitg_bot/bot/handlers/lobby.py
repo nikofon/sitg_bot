@@ -117,9 +117,6 @@ def lobby_info_text(
         for packet in packets:
             name = html.escape(str(packet.get("name", "")))
             if packet.get("content_schema") == FLAT_PACKET_SCHEMA:
-                # A flat play unit is the whole packet; show the real question
-                # count instead of the 0/1 unit counters. Freshness is exposure
-                # data the durable summary deliberately does not read.
                 count = packet.get("question_count")
                 questions = (
                     localization.plural("lobby.info.packet_questions", locale, int(count))
@@ -135,17 +132,6 @@ def lobby_info_text(
     return "\n".join(lines)
 
 
-def _lobby_is_flat(lobby: dict) -> bool:
-    """Flat 7o3x lobbies own counter targets and no SI theme count."""
-    settings = lobby.get("settings") or {}
-    if "correct_target" in settings or "incorrect_target" in settings:
-        return True
-    return any(
-        packet.get("content_schema") == FLAT_PACKET_SCHEMA
-        for packet in lobby.get("packet_suggestions") or ()
-    )
-
-
 def automatic_packet_selection(lobby: dict) -> list[dict]:
     """Choose the smallest valid packet set for a lobby without selected packets.
 
@@ -153,21 +139,33 @@ def automatic_packet_selection(lobby: dict) -> list[dict]:
     with the least (but non-zero) fresh themes are preferred, and more packets are
     added until the lobby theme count requirement is satisfied.
 
-    A flat 7o3x lobby plays exactly one entire packet: the choice is a single
-    whole-packet-fresh candidate, never a sum of the 0/1 play-unit counts.
+    Flat lobbies fill the question count within the tournament's packet limits.
     """
     suggestions = list(lobby.get("packet_suggestions") or ())
-    if _lobby_is_flat(lobby):
-        whole_fresh = [
-            packet for packet in suggestions
-            if packet.get("playable_for_all")
-            and packet.get("content_schema") == FLAT_PACKET_SCHEMA
-            and int(packet.get("fresh_play_unit_count") or 0) == 1
-            and int(packet.get("total_play_unit_count") or 0) == 1
-        ]
-        return whole_fresh[:1]
+    settings = lobby.get("settings") or {}
+    if "correct_target" in settings:
+        required = settings.get("question_count") or 1
+        minimum = lobby.get("minimum_packets", 1)
+        limit = lobby.get("maximum_packets", 1)
+        fresh = sorted(
+            (packet for packet in suggestions if packet.get("playable_for_all")
+             and packet.get("fresh_play_unit_count", 0) > 0),
+            key=lambda packet: packet["fresh_play_unit_count"],
+        )
+        if minimum <= 1 and limit != 0:
+            for packet in fresh:
+                if packet["fresh_play_unit_count"] >= required:
+                    return [packet]
+        chosen = []
+        available = 0
+        for packet in fresh[::-1][:limit]:
+            chosen.append(packet)
+            available += packet["fresh_play_unit_count"]
+            if len(chosen) >= minimum and available >= required:
+                return chosen
+        return []
 
-    theme_count = (lobby.get("settings") or {}).get("theme_count")
+    theme_count = settings.get("theme_count")
     try:
         required = int(theme_count) if theme_count is not None else 8
     except (TypeError, ValueError):

@@ -1107,11 +1107,7 @@ export class MiniAppShell {
               ...lobby.selected_packets.map((packet) => element(
                 "li",
                 {},
-                // A flat 7o3x play unit is the whole packet: never present its
-                // 0/1 unit counters as fresh/total theme counts.
-                packet.content_schema === FLAT_PACKET_SCHEMA
-                  ? `${packet.name} · ${this.i18n.t("lobby.packet_questions")}: ${packet.question_count ?? "—"} · ${this.i18n.t(packet.whole_packet_fresh ? "lobby.packet_flat_fresh" : "lobby.packet_flat_read")}`
-                  : `${packet.name} · ${this.i18n.t("lobby.packet_fresh")}: ${packet.fresh_play_unit_count}/${packet.total_play_unit_count}`,
+                `${packet.name} · ${this.i18n.t(packet.content_schema === FLAT_PACKET_SCHEMA ? "lobby.packet_fresh_flat" : "lobby.packet_fresh")}: ${packet.fresh_play_unit_count}/${packet.total_play_unit_count}`,
               )),
             )
           : element("p", { className: "resource-summary" }, this.i18n.t("lobby.packet_none")),
@@ -1448,7 +1444,9 @@ export class MiniAppShell {
         });
       }
       const settingValue = (item: { name: string; value: unknown }): string =>
-        item.name === "theme_count" && item.value === "max"
+        item.name === "question_count" && item.value === null
+          ? this.i18n.t("setting.question_count.all")
+          : item.name === "theme_count" && item.value === "max"
           ? this.i18n.t("setting.theme_count.max")
           : typeof item.value === "boolean" ? this.i18n.t(item.value ? "common.enabled" : "common.disabled") : JSON.stringify(item.value);
       const fixedSettings = fixed.length ? element("div", { className: "resource-card" },
@@ -1491,7 +1489,9 @@ export class MiniAppShell {
           element("h3", {}, this.i18n.t("lobby.errors")),
           element("ul", {}, ...lobby.validation_violations.map((item) => {
             const key = item.code === "packet_not_playable" && item.details?.reason === "missing"
-              ? "lobby.error.packet_required" : violationKeys[item.code];
+              ? "lobby.error.packet_required"
+              : item.code === "insufficient_fresh_content" && item.details?.unit === "question"
+                ? "lobby.error.fresh_questions" : violationKeys[item.code];
             return element("li", {}, key ? this.i18n.t(key)
               : `${this.i18n.t("lobby.error.other")} (${item.code})`);
           })))
@@ -2814,6 +2814,8 @@ export class MiniAppShell {
           disabled: maximumSelected,
           ...(["minimum_players", "maximum_players"].includes(descriptor.name)
             ? { min: "1", max: "12", required: true } : {}),
+          ...(descriptor.name === "question_count"
+            ? { min: "1", placeholder: this.i18n.t("setting.question_count.all") } : {}),
         });
       }
       const panelChildren: Node[] = [

@@ -499,9 +499,7 @@ function flatQuestionGrid(
   }
   const head = element("tr", {}, element("th", { scope: "col" }, i18n.t("profile.participants")));
   for (const question of questions) {
-    head.append(element("th", {
-      scope: "col", title: `${i18n.t("profile.question_grid")}: ${question.index}`,
-    }, String(question.position)));
+    head.append(element("th", { scope: "col" }, String(question.index)));
   }
   const body = element("tbody");
   for (const participant of participants) {

@@ -29,13 +29,8 @@ export function renderTournamentPackets(
     | "questions_desc_fresh_last" | "questions_desc" | "questions_asc_fresh_last" | "questions_asc"
     | "name_asc" | "name_desc" | "year_asc" | "year_desc" =
     isFlat ? "questions_desc_fresh_last" : "fresh_zeroes_last";
-  // Whole-packet freshness is authoritative (server flag, recomputed as the
-  // server does for robustness); grouped orders put every played packet after
-  // every fresh packet before comparing question counts.
   const nonFreshLast = (packet: TournamentPacket): number =>
-    (packet.whole_packet_fresh
-      ?? ((packet.fresh_play_unit_count ?? 0) === 1 && (packet.total_play_unit_count ?? 0) === 1))
-      ? 0 : 1;
+    packet.fresh_play_unit_count > 0 ? 0 : 1;
   const inRange = (year: number | null, from: string, to: string): boolean =>
     (!filters[from] && !filters[to]) || (year !== null
       && (!filters[from] || year >= Number(filters[from]))
@@ -79,14 +74,8 @@ export function renderTournamentPackets(
       detail("lobby.packet_publication_year", packet.published_at?.slice(0, 4) || "—"),
       detail("lobby.packet_lead_author", packet.lead_author || "—"),
       detail("lobby.packet_authors", packet.authors?.join(", ") || "—"),
-      // A flat 7o3x play unit is the whole packet: show the real question count
-      // and whole-packet freshness instead of the SI fresh/total theme counters.
-      ...(packet.content_schema === FLAT_PACKET_SCHEMA
-        ? [
-          detail("lobby.packet_questions", packet.question_count == null ? "—" : String(packet.question_count)),
-          detail("lobby.packet_fresh_flat", i18n.t(packet.whole_packet_fresh ? "lobby.packet_flat_fresh" : "lobby.packet_flat_read")),
-        ]
-        : [detail("lobby.packet_fresh", `${packet.fresh_play_unit_count} / ${packet.total_play_unit_count}`)])),
+      detail(packet.content_schema === FLAT_PACKET_SCHEMA ? "lobby.packet_fresh_flat" : "lobby.packet_fresh",
+        `${packet.fresh_play_unit_count} / ${packet.total_play_unit_count}`)),
     element("p", { className: `lobby-packet-access ${packet.playable ? "is-playable" : "is-unplayable"}` },
       `${i18n.t("lobby.packet_playable")}: ${i18n.t(packet.playable ? "lobby.packet_yes" : "lobby.packet_no")}`),
     buttons);

@@ -158,8 +158,8 @@ Authoritative start repeats validation under locks, asks the ruleset to prepare 
 reserves all claims for all participants, persists the game and its packet provenance,
 uses the same host materializer as direct assignment to pin ordered round provenance,
 closes lobby memberships, and marks the lobby started in one transaction. SI additionally
-stores selected game themes. Ladder-only 7o3x stores every question of exactly one
-whole packet without themes/values and burns all planned question claims for participants
+stores selected game themes. Ladder-only 7o3x stores its selected question placements
+and burns all planned question claims for participants
 and consenting observers in this transaction. Rollback burns nothing; cancellation or failed
 joins after a successful assignment do not release burns. SI disclosure/release is unchanged. The stored plan and seed make selection
 auditable. Recovery executes the stored plan through the game host; it does not reconstruct
@@ -174,10 +174,9 @@ confirmation and joined/total count while waiting for the remaining players.
 Lobby packet suggestions/cards, ongoing-lobby cards, and the tournament packet listing
 (`tournaments.packets.list.v1`) carry the generic `total_play_unit_count` /
 `fresh_play_unit_count` pair plus content identity metadata: `content_schema` and, for flat
-`7o3x.packet.v1` versions, the real ordered `question_count` and a `whole_packet_fresh`
-boolean. A flat play unit is the entire packet, so its unit counts are always 1/0 and must
-never be presented as question counts; presentation uses `question_count` and
-`whole_packet_fresh` for flat cards and keeps theme counters for SI cards.
+`7o3x.packet.v1` versions, `question_count`. The two unit counts describe questions in
+7o3x and themes in SI. Ongoing and tournament packet cards also expose `whole_packet_fresh`
+when every question in a flat packet is fresh.
 
 ## Current SI adapter
 

@@ -31,13 +31,8 @@ export function renderLobbyPackets(
     | "questions_desc_fresh_last" | "questions_desc" | "questions_asc_fresh_last" | "questions_asc"
     | "name_asc" | "name_desc" | "year_asc" | "year_desc" =
     isFlat ? "questions_desc_fresh_last" : "fresh_zeroes_last";
-  // A flat play unit is the whole packet, so whole-packet freshness is the
-  // authoritative 1/1 unit state (same definition the card renders); grouped
-  // orders put every played packet after every fresh packet before comparing
-  // whole-packet question counts.
   const nonFreshLast = (packet: LobbyPacket): number =>
-    ((packet.fresh_play_unit_count ?? 0) === 1 && (packet.total_play_unit_count ?? 0) === 1)
-      ? 0 : 1;
+    (packet.fresh_play_unit_count ?? 0) > 0 ? 0 : 1;
   const inRange = (year: number | null, from?: string, to?: string): boolean =>
     (!from && !to) || (year !== null && (!from || year >= Number(from)) && (!to || year <= Number(to)));
   const matches = (packet: LobbyPacket): boolean => {
@@ -122,11 +117,10 @@ export function renderLobbyPackets(
         const badge = element("span", { className: "lobby-packet-selected" }, i18n.t("lobby.packet_selected"));
         const blockedBadge = element("span", { className: "lobby-packet-selected" }, i18n.t("packet.blocked"));
         const primaryRow = labelValueRow("", "");
-        const wholeRow = labelValueRow("", "");
         const details = element("dl", { className: "lobby-packet-details" },
           ...(["lobby.packet_year", "lobby.packet_publication_year", "lobby.packet_lead_author", "lobby.packet_authors"] as const)
             .map((key) => detail(key, "")),
-          primaryRow, wholeRow);
+          primaryRow);
         const access = element("p");
         const button = element("button", {
           type: "button",
@@ -163,26 +157,9 @@ export function renderLobbyPackets(
             current.lead_author || "—", current.authors?.join(", ") || "—"];
           const staticDds = Array.from(details.querySelectorAll<HTMLElement>("dd")).slice(0, 4);
           staticDds.forEach((value, index) => { value.textContent = values[index]!; });
-          // A flat 7o3x play unit is the whole packet: show the real question count
-          // and whole-packet freshness instead of the SI fresh/total theme counters.
           const flat = current.content_schema === FLAT_PACKET_SCHEMA;
-          const primaryLabel = primaryRow.querySelector("dt")!;
-          const primaryValue = primaryRow.querySelector("dd")!;
-          const wholeLabel = wholeRow.querySelector("dt")!;
-          const wholeValue = wholeRow.querySelector("dd")!;
-          if (flat) {
-            primaryLabel.textContent = i18n.t("lobby.packet_questions");
-            primaryValue.textContent = current.question_count == null ? "—" : String(current.question_count);
-            const wholeFresh = (current.fresh_play_unit_count ?? 0) === 1
-              && (current.total_play_unit_count ?? 0) === 1;
-            wholeLabel.textContent = i18n.t("lobby.packet_fresh_flat");
-            wholeValue.textContent = i18n.t(wholeFresh ? "lobby.packet_flat_fresh" : "lobby.packet_flat_read");
-            wholeRow.hidden = false;
-          } else {
-            primaryLabel.textContent = i18n.t("lobby.packet_fresh");
-            primaryValue.textContent = `${current.fresh_play_unit_count ?? 0} / ${current.total_play_unit_count ?? 0}`;
-            wholeRow.hidden = true;
-          }
+          primaryRow.querySelector("dt")!.textContent = i18n.t(flat ? "lobby.packet_fresh_flat" : "lobby.packet_fresh");
+          primaryRow.querySelector("dd")!.textContent = `${current.fresh_play_unit_count ?? 0} / ${current.total_play_unit_count ?? 0}`;
           access.className = `lobby-packet-access ${current.playable_for_all ? "is-playable" : "is-unplayable"}`;
           access.textContent = `${i18n.t("lobby.packet_playable")}: ${i18n.t(current.playable_for_all ? "lobby.packet_yes" : "lobby.packet_no")}`;
           button.className = isSelected ? "secondary-button" : "primary-button";

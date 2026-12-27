@@ -333,8 +333,8 @@ settled results. With `7o3x` selected, the profile serves:
   `winning_order` for flat games (the retained scalar `score` column is not a flat
   performance fact), while SI participant rows keep their scalar score and no counters;
 - the `/players/{id}/games/{game_id}` examination: flat games return `ruleset`
-  (`{key, version}`), empty `themes`, and a `questions` grid ordered by real packet
-  position with per-participant `correct`/`incorrect`/`neutralized` marks. SI games keep
+  (`{key, version}`), empty `themes`, and a `questions` grid ordered by game sequence
+  with per-participant `correct`/`incorrect`/`neutralized` marks. SI games keep
   `themes` and report `questions: null`. Neither grid exposes question text or answers.
 
 Tournament profile responses add the top-level pinned `ruleset_key`; ladder game sections

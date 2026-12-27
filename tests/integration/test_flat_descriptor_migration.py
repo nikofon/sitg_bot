@@ -35,7 +35,7 @@ from sitg_bot.storage.models import (
 pytestmark = pytest.mark.integration
 
 PRE = "0024_flat_game_execution"
-HEAD = "0025_register_7o3x_descriptors"
+HEAD = "0027_7o3x_question_selection"
 RULESET_ID = "20000000-0000-0000-0000-000000000002"
 LADDER_V2_ID = "10000000-0000-0000-0000-000000000003"
 PARAMETER_SCHEMA = (
@@ -222,6 +222,8 @@ async def test_clean_registration_is_idempotent_and_reactivates_retired_canonica
         await _upgrade(database_url, "head")
         ruleset, ladder = await _descriptors(database_url)
         assert str(ruleset.id) == RULESET_ID and ruleset.name == "7o3x" and ruleset.active
+        assert ruleset.parameter_schema["question_count"] == "integer"
+        assert ruleset.content_schema["play_unit"] == "7o3x_question"
         assert str(ladder.id) == LADDER_V2_ID and ladder.active
         assert ladder.rules["compatible_rulesets"] == ["si", "7o3x"]
         # A repeated upgrade at head is a no-op, not an error.

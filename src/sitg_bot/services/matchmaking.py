@@ -115,17 +115,15 @@ class PacketSuggestion:
     authors: tuple[str, ...] = ()
     playable_for_all: bool = False
     blocked: bool = False
-    # Content identity and real question counts. A flat play unit is the entire
-    # packet, so its 0/1 unit counts must never be presented as question counts.
     content_schema: str | None = None
     question_count: int | None = None
 
     @property
     def whole_packet_fresh(self) -> bool | None:
-        """Flat whole-packet freshness; None for rulesets with partial units."""
+        """Whether every question in a flat packet is fresh."""
         if self.content_schema != FLAT_PACKET_SCHEMA:
             return None
-        return self.fresh_play_unit_count == 1 and self.total_play_unit_count == 1
+        return 0 < self.total_play_unit_count == self.fresh_play_unit_count
 
 
 @dataclass(frozen=True, slots=True)
@@ -709,8 +707,6 @@ class InvitationMatchmakingService:
             .where(PregameLobbyPacketRecord.lobby_id == lobby.id)
             .order_by(PregameLobbyPacketRecord.selection_order)
         )).all()
-        # Real question counts for flat packets; a flat play unit is the whole
-        # packet, so the summary must not present the 0/1 unit counters.
         flat_counts = await flat_question_counts(session, [
             row.id for row in packet_rows if row.content_schema == FLAT_PACKET_SCHEMA
         ])
@@ -2503,7 +2499,8 @@ class InvitationMatchmakingService:
                       await self._lobby_parameters(session, lobby, selected, context, ruleset)),
             selected_packets=tuple(selected_snapshots),
             validation_violations=tuple(lobby.validation),
-            available_play_unit_count=len(all_available),
+            available_play_unit_count=len({unit.logical_id for unit in all_available})
+            if context.ruleset_key == "7o3x" else len(all_available),
             members=tuple(
                 LobbyMemberSnapshot(
                     player.telegram_user_id,
@@ -2566,9 +2563,6 @@ class InvitationMatchmakingService:
                     ):
                         playable_for_all = False
                         break
-        question_count = None
-        if version.content_schema == FLAT_PACKET_SCHEMA:
-            question_count = (await flat_question_counts(session, [version.id])).get(version.id)
         return PacketSuggestion(
             packet_id=selection.packet_id,
             packet_version_id=version.id,
@@ -2585,7 +2579,7 @@ class InvitationMatchmakingService:
             authors=tuple(author.display_name for author in authors),
             playable_for_all=playable_for_all,
             content_schema=version.content_schema,
-            question_count=question_count,
+            question_count=total if version.content_schema == FLAT_PACKET_SCHEMA else None,
         )
 
     async def _lobby_parameters(
