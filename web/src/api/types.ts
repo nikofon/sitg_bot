@@ -141,6 +141,11 @@ export interface TournamentProfileGameParticipant {
   nickname: string;
   score: number | string;
   place: number | string | null;
+  /** Flat 7o3x counter facts; absent for SI participants. */
+  correct_count?: number | null;
+  incorrect_count?: number | null;
+  outcome?: string | null;
+  winning_order?: number | null;
 }
 
 export interface TournamentProfileGame {
@@ -195,6 +200,7 @@ export interface TournamentProfileResource {
   kind: "tournament_profile";
   state: "ready";
   type_key: string;
+  ruleset_key?: string;
   tournament: { id: string; name: string; slug: string };
   general: {
     name: string;
@@ -246,6 +252,8 @@ export interface TournamentManagerSettingsResource {
   available_actions: string[];
   type_options: string[];
   ruleset_options: string[];
+  // Server-provided compatibility: ruleset keys selectable with each type key.
+  type_ruleset_options?: Array<{ key: string; name: string; rulesets: string[] }>;
   policies: Record<string, unknown>;
   default_parameters: Record<string, unknown>;
   player_mutable_parameters: string[];
@@ -300,6 +308,7 @@ export interface ManagementPacket {
   lead_author?: string | null;
   authors?: string[];
   released?: boolean;
+  content_schema?: string | null;
 }
 
 export interface TournamentSubscriptions {
@@ -398,6 +407,10 @@ export interface LobbyPacket {
   blocked: boolean;
   total_play_unit_count: number;
   fresh_play_unit_count: number;
+  // Flat 7o3x packets carry their content schema and real question count; a
+  // flat play unit is the whole packet, so its 0/1 unit counts are never shown.
+  content_schema?: string | null;
+  question_count?: number | null;
   validation_violations: Array<{ code: string; details?: Record<string, unknown> }>;
 }
 
@@ -454,6 +467,9 @@ export interface OngoingLobby {
     fresh_play_unit_count: number;
     total_play_unit_count: number;
     playable_for_all: boolean;
+    content_schema?: string | null;
+    question_count?: number | null;
+    whole_packet_fresh?: boolean | null;
   }>;
   is_member: boolean;
   viewer_role: "player" | "observer" | null;
@@ -466,6 +482,8 @@ export interface OngoingGame {
   tournament_name: string;
   status: string;
   phase: string;
+  // Pinned ruleset identity; null for games created before it was projected.
+  ruleset?: { key: string; version: number } | null;
   participant_count: number;
   participants: string[];
   observing: boolean;
@@ -497,7 +515,7 @@ export interface TournamentRegistrationPayload {
 }
 
 export interface PacketQuestion {
-  value: number;
+  value?: number;
   form: string;
   text: string;
   answer: string;
@@ -510,6 +528,8 @@ export interface PacketQuestion {
   author_ids?: string[];
   id?: string | null;
   author_id?: string | null;
+  position?: number;
+  logical_id?: string;
 }
 
 export interface PacketTheme {
@@ -520,22 +540,28 @@ export interface PacketTheme {
   questions: PacketQuestion[];
 }
 
+export const FLAT_PACKET_SCHEMA = "7o3x.packet.v1";
+
 export interface PacketContent {
   name: string;
   language: string;
   lead_author: string;
   year: number | null;
-  themes: PacketTheme[];
+  /** Flat 7o3x content carries schema + ordered questions instead of themes. */
+  schema?: string;
+  themes?: PacketTheme[];
+  questions?: PacketQuestion[];
   testers?: string[];
 }
 
 export interface PacketEditorDescriptor {
   schema: string;
-  page_collection: "themes";
+  page_collection: "themes" | "questions";
   packet_fields: string[];
-  theme_fields: string[];
+  theme_fields?: string[];
   question_fields: string[];
-  question_values: number[];
+  question_values?: number[];
+  import_formats?: string[];
 }
 
 export interface ReuploadTarget {
@@ -553,6 +579,7 @@ export interface PacketDraftResource {
   version: number;
   status: string;
   source_filename: string;
+  content_schema?: string;
   ruleset_key: string;
   ruleset_version: number;
   errors: string[];
@@ -631,9 +658,16 @@ export interface PublicAuthor {
   question_count: number;
 }
 
+export interface AuthorRuleset {
+  key: string;
+  name: string;
+}
+
 export interface AuthorsResource {
   kind: "authors";
   state: "ready";
+  ruleset_key: string | null;
+  rulesets: AuthorRuleset[];
   items: PublicAuthor[];
 }
 
@@ -654,7 +688,10 @@ export interface AuthorProfileResource {
   kind: "author_profile";
   state: "ready";
   author: PublicAuthor;
+  ruleset_key: string | null;
+  rulesets: AuthorRuleset[];
   statistics: AuthorStatistics;
+  /** Empty for flat rulesets: they have no question values, never phantom rows. */
   by_value: Array<AuthorStatistics & { value: number }>;
 }
 
@@ -671,6 +708,10 @@ export interface LibraryPacket {
   published_at: string;
   lead_author: string;
   authors: string[];
+  content_schema?: string;
+  ruleset_key?: string;
+  ruleset_version?: number;
+  question_count?: number | null;
   fresh_play_unit_count: number;
   total_play_unit_count: number;
   tournaments: Array<{ id: string; name: string; slug: string; role: "player" | "manager" }>;
@@ -682,7 +723,8 @@ export interface LibraryResource {
   items: LibraryPacket[];
 }
 
-export interface LibraryPage {
+export interface LibraryThemePage {
+  kind?: undefined;
   title: string;
   author: string;
   authors?: string[];
@@ -691,6 +733,20 @@ export interface LibraryPage {
   author_id?: string | null;
   questions: PacketQuestion[];
 }
+
+export interface LibraryQuestionsPage {
+  kind: "questions";
+  content_schema: string;
+  questions: PacketQuestion[];
+}
+
+/** Unknown future page kinds must render safely, never as flat or SI content. */
+export interface LibraryUnknownPage {
+  kind: string;
+  content_schema?: string;
+}
+
+export type LibraryPage = LibraryThemePage | LibraryQuestionsPage | LibraryUnknownPage;
 
 export interface LibraryQuestionStatistics {
   views: number;
@@ -704,7 +760,7 @@ export interface LibraryQuestionStatistics {
 
 export type LibraryAccess =
   | { confirmation_required: true; fresh_unit_count: number }
-  | { confirmation_required: false; name: string; pages: LibraryPage[]; testers?: string[]; statistics?: Record<string, LibraryQuestionStatistics> }
+  | { confirmation_required: false; name: string; pages: LibraryPage[]; testers?: string[]; statistics?: Record<string, LibraryQuestionStatistics>; content_schema?: string; ruleset_key?: string; ruleset_version?: number }
   | { confirmation_required: false; queued: true };
 
 export interface TesterSummary {
@@ -787,6 +843,20 @@ export interface PlayerProfileGameParticipant {
   place: number | null;
   global_rating_after?: number | null;
   tournament_rating_after?: number | null;
+  /** Flat 7o3x counter facts; absent for SI participants. */
+  correct_count?: number | null;
+  incorrect_count?: number | null;
+  outcome?: string | null;
+  winning_order?: number | null;
+}
+
+export interface PlayerFlatStatistics {
+  games: number;
+  won: number;
+  lost: number;
+  correct: number;
+  incorrect: number;
+  accuracy: number | null;
 }
 
 export interface PlayerProfileGamePacket {
@@ -835,6 +905,7 @@ export interface PlayerProfileResource {
   };
   si_question_stats: PlayerQuestionStat[] | null;
   si_statistics?: PlayerSiStatistics | null;
+  flat_statistics?: PlayerFlatStatistics | null;
   games: PlayerProfileGame[];
 }
 
@@ -844,6 +915,15 @@ export interface PlayerGameTheme {
     value: number;
     answers: Record<string, "correct" | "incorrect">;
   }>;
+}
+
+export type PlayerGameAnswerMark = "correct" | "incorrect" | "neutralized";
+
+/** One ordered question column of a flat 7o3x game; no text, answers or themes. */
+export interface PlayerGameQuestion {
+  index: number;
+  position: number;
+  answers: Record<string, PlayerGameAnswerMark>;
 }
 
 export interface PlayerGameResource {
@@ -857,7 +937,10 @@ export interface PlayerGameResource {
   played_at: string | null;
   participants: PlayerProfileGameParticipant[];
   packets?: PlayerProfileGamePacket[] | null;
+  ruleset?: { key: string; version: number } | null;
   themes: PlayerGameTheme[];
+  /** Flat ordered grid; SI games keep `themes` and send null here. */
+  questions?: PlayerGameQuestion[] | null;
 }
 
 export interface SuspicionRulesetStat {
@@ -990,6 +1073,9 @@ export interface TournamentPacket {
   library_viewable: boolean;
   total_play_unit_count: number;
   fresh_play_unit_count: number;
+  content_schema?: string | null;
+  question_count?: number | null;
+  whole_packet_fresh?: boolean | null;
 }
 
 export interface TournamentPacketsResource {

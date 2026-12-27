@@ -220,6 +220,71 @@ describe("tournament profile", () => {
     expect(root.querySelectorAll(".tournament-game-card")).toHaveLength(1);
     root.querySelector<HTMLButtonElement>(".tournament-game-card .primary-button")!.click();
     expect(openGame).toHaveBeenCalledWith(playerOneId, gameId);
+    // SI ladder rows keep the scalar score and never gain flat badges.
+    expect(root.querySelector(".flat-score-pair")).toBeNull();
+    expect(root.querySelector(".game-participant-outcome")).toBeNull();
+    expect(root.querySelector(".game-participant-score")!.textContent).toBe("10");
+  });
+
+  it("shows counter pairs, outcomes and honest ties on flat 7o3x ladder games", () => {
+    const flatLadder: TournamentProfileResource = {
+      ...ladder,
+      ruleset_key: "7o3x",
+      general: { ...general, ruleset: { key: "7o3x", name: "7 из 30", version: 1 } },
+      games: {
+        kind: "ladder",
+        items: [
+          {
+            game_id: gameId,
+            played_at: "2026-09-01T10:00:00Z",
+            participants: [
+              { player_id: playerOneId, nickname: "Player One", score: 0, place: 1,
+                correct_count: 7, incorrect_count: 1, outcome: "won", winning_order: 1 },
+              { player_id: playerTwoId, nickname: "Player Two", score: 0, place: 2,
+                correct_count: 6, incorrect_count: 3, outcome: "lost", winning_order: null },
+              { player_id: "66666666-6666-6666-6666-666666666666", nickname: "No Answers", score: 0, place: 3,
+                correct_count: 0, incorrect_count: 0, outcome: null, winning_order: null },
+            ],
+          },
+          {
+            // Exact tie: same correct count, same mistakes — backend places decide,
+            // the frontend never re-ranks.
+            game_id: "55555555-5555-5555-5555-555555555555",
+            played_at: "2026-09-02T10:00:00Z",
+            participants: [
+              { player_id: playerOneId, nickname: "Player One", score: 0, place: 1.5,
+                correct_count: 5, incorrect_count: 2, outcome: null, winning_order: null },
+              { player_id: playerTwoId, nickname: "Player Two", score: 0, place: 1.5,
+                correct_count: 5, incorrect_count: 2, outcome: null, winning_order: null },
+            ],
+          },
+        ],
+      },
+    };
+    const root = renderTournamentProfile(flatLadder, new I18n("en"), () => "—", {
+      openPlayer: vi.fn(),
+      openGame: vi.fn(),
+    });
+    Array.from(root.querySelectorAll<HTMLButtonElement>(".tournament-section-nav button"))
+      .find((item) => item.textContent === "Games")!
+      .click();
+    const cards = root.querySelectorAll(".tournament-game-card");
+    expect(cards).toHaveLength(2);
+    const rows = [...cards[0]!.querySelectorAll(".game-participant")];
+    expect(rows[0]!.querySelector(".flat-score-pair")!.textContent).toBe("7 / 1");
+    expect(rows[0]!.querySelector(".game-participant-outcome")!.textContent).toBe("Won · 1");
+    expect(rows[0]!.textContent).not.toContain("0 /");
+    expect(rows[1]!.querySelector(".game-participant-outcome")!.textContent).toBe("Lost");
+    // Null outcome (0/0 unanswered) carries no spectator fact: no badge at all.
+    expect(rows[2]!.querySelector(".game-participant-outcome")).toBeNull();
+    expect(rows[2]!.querySelector(".flat-score-pair")!.textContent).toBe("0 / 0");
+    // Legacy scalar zero is not presented as a flat performance fact.
+    expect(cards[0]!.querySelector(".game-participant-score")!.classList.contains("flat-score-pair")).toBe(true);
+    const tied = [...cards[1]!.querySelectorAll(".game-participant")];
+    expect(tied.map((row) => row.querySelector(".game-participant-place")!.textContent)).toEqual(["1.5", "1.5"]);
+    expect(tied.every((row) => row.querySelector(".flat-score-pair")!.textContent === "5 / 2")).toBe(true);
+    // Answered but never hit a target: no fabricated won/lost/spectating label.
+    expect(tied.every((row) => row.querySelector(".game-participant-outcome") === null)).toBe(true);
   });
 
   it("lists ladder leaders by in-tournament rating", () => {

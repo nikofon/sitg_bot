@@ -4,14 +4,10 @@ from uuid import UUID
 
 import pytest
 
-from sitg_bot.domain.game_rulesets import (
-    DEFAULT_RULESETS,
-    ExposureClaim,
-    PlayUnit,
-    SIGameRuleset,
-)
+from sitg_bot.domain.game_rulesets import ExposureClaim, PlayUnit, SIGameRuleset
 from sitg_bot.domain.game_settings import GameSettings
 from sitg_bot.domain.packet import Packet, Question, Theme
+from sitg_bot.registries import DEFAULT_RULESETS
 
 
 def test_si_validates_configured_values_and_scores_fractional_penalties() -> None:

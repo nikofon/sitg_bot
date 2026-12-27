@@ -130,6 +130,7 @@ from sitg_bot.application.contracts import (
     TournamentClassicUpdateOperation,
     TournamentCompleteOperation,
     TournamentCreateOperation,
+    TournamentCreationOptionsOperation,
     TournamentFinalizeOperation,
     TournamentInfoOperation,
     TournamentListOperation,
@@ -579,6 +580,8 @@ class ApplicationGateway:
         admin_authentication: PlatformAdminAuthenticationService | None = None,
         launch_references: LaunchReferenceService | None = None,
         packets: PacketAdminService | None = None,
+        packet_blocks: PacketBlockService | None = None,
+        library: PacketLibraryService | None = None,
         minimum_client_version: str = "1.0.0",
         idempotency_lease: timedelta = timedelta(minutes=5),
     ) -> None:
@@ -606,8 +609,8 @@ class ApplicationGateway:
         self.admin_authentication = admin_authentication
         self.launch_references = launch_references
         self.packets = packets or PacketAdminService(database)
-        self.packet_blocks = PacketBlockService(database)
-        self.library = PacketLibraryService(database)
+        self.packet_blocks = packet_blocks or PacketBlockService(database)
+        self.library = library or PacketLibraryService(database)
         self.profiles = PlayerProfileService(database)
         self.tournament_profiles = TournamentProfileService(database)
         self.minimum_client_version = minimum_client_version
@@ -860,9 +863,11 @@ class ApplicationGateway:
                 operation.query, cursor=operation.cursor, limit=operation.limit
             )
         if isinstance(operation, AuthorCatalogueOperation):
-            return await AuthorProfileService(self.database).catalogue()
+            return await AuthorProfileService(self.database).catalogue(operation.ruleset_key)
         if isinstance(operation, AuthorProfileOperation):
-            return await AuthorProfileService(self.database).profile(operation.author_id)
+            return await AuthorProfileService(self.database).profile(
+                operation.author_id, operation.ruleset_key
+            )
         if isinstance(operation, AuthorLinkCreateOperation):
             return await self.author_links.create_request(
                 player_id, operation.author_id, note=operation.note
@@ -916,6 +921,8 @@ class ApplicationGateway:
             )
         if isinstance(operation, TokenClaimOperation):
             return await self._tokens().claim_token_once(operation.request_id, player_id)
+        if isinstance(operation, TournamentCreationOptionsOperation):
+            return {"types": await self.tournaments.creation_options()}
         if isinstance(operation, TournamentCreateOperation):
             return await self.tournaments.create_tournament(
                 token_id=operation.token_id,

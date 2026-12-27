@@ -212,4 +212,71 @@ describe("library", () => {
     expect(refreshed[1]!.getAttribute("aria-current")).toBe("page");
     expect(refreshed[0]!.getAttribute("aria-current")).toBeNull();
   });
+
+  const flatQuestion = (position: number, text: string, extra: Record<string, unknown> = {}) => ({
+    form: "", text, answer: "Answer", accepted_answers: [], rejected_answers: [],
+    commentary: "", source: "", author: "", position, id: `rev-${position}`, logical_id: `logical-${position}`, ...extra,
+  });
+
+  it("renders flat pages by real position without theme labels or synthetic values", () => {
+    const pages: LibraryPage[] = [{
+      kind: "questions", content_schema: "7o3x.packet.v1",
+      questions: [
+        flatQuestion(1, "First flat", { form: "Name", authors: ["Ada", "Bob"],
+          author: "Ada, Bob", author_ids: ["ada-id", "bob-id"] }),
+        flatQuestion(2, "Second flat", { source: "Book" }),
+      ],
+    }];
+    const statistics: Record<string, LibraryQuestionStatistics> = {
+      "rev-1": { views: 3, buzzes: 1, attempts: 1, correct: 1, incorrect: 0, correct_rate: 100, incorrect_rate: 0 },
+    };
+    const root = renderLibraryReader("Flat packet", pages, new I18n("en"), statistics, vi.fn(), ["Ivan Tester"]);
+    // Tester page zero treatment is preserved for flat packets.
+    expect(root.querySelector(".library-page")!.textContent).toContain("Ivan Tester");
+    const buttons = root.querySelectorAll<HTMLButtonElement>("nav button");
+    expect(Array.from(buttons).map((button) => button.textContent)).toEqual(["0", "1"]);
+    expect(Array.from(root.querySelectorAll("select option")).map((option) => option.textContent))
+      .toEqual(["Testers: 0", "Questions"]);
+    buttons[1]!.click();
+    const pageText = root.querySelector(".library-page")!.textContent!;
+    expect(root.querySelector(".library-page h2")!.textContent).toBe("Questions");
+    expect(pageText).not.toContain("Theme:");
+    const headings = Array.from(root.querySelectorAll(".library-question h3"), (item) => item.textContent);
+    expect(headings).toEqual(["1) [Form: Name]\nFirst flat", "2) Second flat"]);
+    expect(pageText).not.toContain("undefined");
+    expect(pageText).toContain("Book");
+    expect(Array.from(root.querySelectorAll(".library-page a"), (link) => [
+      link.textContent, link.getAttribute("href"),
+    ])).toEqual([["Ada", "/authors/ada-id"], ["Bob", "/authors/bob-id"]]);
+    const stats = root.querySelectorAll(".library-question-statistics");
+    expect(stats[0]!.textContent).toContain("Views 3");
+    expect(stats[1]!.textContent).toContain("has not been played");
+  });
+
+  it("reports unknown page kinds safely instead of guessing a shape", () => {
+    const root = renderLibraryReader("Packet", [{ kind: "future.v9" }], new I18n("en"));
+    expect(root.querySelector(".library-page")!.textContent).toContain("not supported");
+    expect(root.querySelector(".library-question")).toBeNull();
+    expect(root.querySelector(".library-page")!.textContent).not.toContain("Theme:");
+  });
+
+  it("shows flat cards with question counts and whole-packet freshness, keeping SI theme counters", () => {
+    const flat: LibraryPacket = { ...packet, version_id: "flat", name: "Flat packet",
+      content_schema: "7o3x.packet.v1", ruleset_key: "7o3x", ruleset_version: 1,
+      question_count: 48, fresh_play_unit_count: 1, total_play_unit_count: 1 };
+    const readFlat: LibraryPacket = { ...flat, version_id: "flat-read", fresh_play_unit_count: 0 };
+    const root = renderLibrary([flat, readFlat, packet], new I18n("en"), {}, vi.fn(), vi.fn(), vi.fn());
+    const card = (id: string): HTMLElement =>
+      root.querySelector<HTMLElement>(`article[data-packet-id="${id}"]`)!;
+    expect(card("flat").textContent).toContain("Questions");
+    expect(card("flat").textContent).toContain("48");
+    expect(card("flat").textContent).toContain("Whole-packet freshness");
+    expect(card("flat").textContent).toContain("Fresh for you");
+    expect(card("flat").textContent).not.toContain("1 / 1");
+    expect(card("flat").textContent).not.toContain("Themes fresh");
+    expect(card("flat-read").textContent).toContain("Already read");
+    expect(card("version").textContent).toContain("Themes fresh for you / total");
+    expect(card("version").textContent).toContain("3 / 5");
+    expect(card("version").textContent).not.toContain("Whole-packet freshness");
+  });
 });

@@ -15,12 +15,7 @@ from sitg_bot.domain.game_deadlines import (
     PAUSED_GAME_INACTIVITY_TIMEOUT,
     REMAINING_PLAYERS_JOIN_TIMEOUT,
 )
-from sitg_bot.domain.game_rulesets import (
-    DEFAULT_RULESETS,
-    ExposureClaim,
-    GameRulesetRegistry,
-    PlayUnit,
-)
+from sitg_bot.domain.game_rulesets import AssignmentPlan, GameRulesetRegistry
 from sitg_bot.domain.game_settings import GameSettings, announcement_tokens
 from sitg_bot.domain.packet import Question
 from sitg_bot.domain.rating import (
@@ -31,8 +26,18 @@ from sitg_bot.domain.rating import (
     confidence_model,
     pairwise_rating_deltas,
 )
+from sitg_bot.domain.seven_o_three_x import (
+    AnswerCounts,
+    EffectiveAnswer,
+    ranking_key,
+    recalculate_answers,
+)
+from sitg_bot.domain.seven_o_three_x_settings import SevenOThreeXSettings
+from sitg_bot.registries import DEFAULT_CONTENT_ADAPTERS, DEFAULT_RULESETS
+from sitg_bot.services.author_exposure import lock_author_exposure
 from sitg_bot.services.game_delivery_timing import QUESTION_REVEAL_STAGES, sync_delivery_deadline
 from sitg_bot.services.reliable_delivery import TransactionalOutbox
+from sitg_bot.services.ruleset_content import PacketSelection, RulesetContentRegistry
 from sitg_bot.services.tournaments import TournamentService
 from sitg_bot.storage.database import Database
 from sitg_bot.storage.models import (
@@ -40,6 +45,7 @@ from sitg_bot.storage.models import (
     AppealRecord,
     AppealVoteRecord,
     AuthorRecord,
+    FlatPacketQuestionRecord,
     GameEventRecord,
     GameObserverRecord,
     GamePacketVersionRecord,
@@ -85,9 +91,13 @@ class ParticipantSnapshot:
     active: bool
     abandoned_at: datetime | None
     can_reconnect: bool
-    score: Decimal | int
+    score: Decimal | int | dict[str, int]
     place: Decimal | None
     rating: Decimal
+    correct_count: int = 0
+    incorrect_count: int = 0
+    outcome: str | None = None
+    winning_order: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,13 +117,15 @@ class AnswerAttemptSnapshot:
     timed_out: bool
     original_correct: bool
     final_correct: bool
+    neutralized: bool = False
+    competitive: bool = True
 
 
 @dataclass(frozen=True, slots=True)
 class QuestionSnapshot:
     round_id: UUID
     sequence: int
-    value: int
+    value: int | None
     text: str
     form: str
     attempted_player_ids: tuple[int, ...]
@@ -125,6 +137,9 @@ class QuestionSnapshot:
     total_token_count: int
     fully_announced: bool
     attempts: tuple[AnswerAttemptSnapshot, ...]
+    question_revision_id: UUID | None = None
+    source_packet_version_id: UUID | None = None
+    source_position: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,7 +199,8 @@ class GameSnapshot:
     progression_stage: str | None
     join_deadline: datetime | None
     pause_abandonment_deadline: datetime | None
-    settings: GameSettings
+    settings: GameSettings | SevenOThreeXSettings
+    bananza: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,10 +228,12 @@ class PersistentGameService:
         *,
         rating_confidence_model: str = DEFAULT_CONFIDENCE_MODEL_KEY,
         rulesets: GameRulesetRegistry = DEFAULT_RULESETS,
+        content_adapters: RulesetContentRegistry = DEFAULT_CONTENT_ADAPTERS,
     ) -> None:
         self.database = database
         self.rating_confidence = confidence_model(rating_confidence_model)
         self.rulesets = rulesets
+        self.content_adapters = content_adapters
         self.tournaments = TournamentService(database, rulesets=rulesets)
 
     async def create_game(
@@ -232,6 +250,7 @@ class PersistentGameService:
         if len(telegram_ids) != len(set(telegram_ids)):
             raise ValueError("Participant IDs must be unique")
         async with self.database.transaction() as session:
+            await lock_author_exposure(session)
             context = await self.tournaments.context(session, tournament_id, lock=True)
             if context.type_key == "classic":
                 raise ValueError("Classic games must start from a prescribed tournament lobby")
@@ -297,73 +316,19 @@ class PersistentGameService:
                 )
                 if active_lobby is not None:
                     raise ValueError("Player already belongs to an active lobby")
-            themes = list(
-                (
-                    await session.execute(
-                        select(ThemeRevisionRecord)
-                        .where(ThemeRevisionRecord.packet_version_id == version.id)
-                        .order_by(ThemeRevisionRecord.position)
-                    )
-                ).scalars()
+            adapter = self.content_adapters.get(ruleset.key, ruleset.version)
+            play_units = await adapter.available_play_units(
+                session, [PacketSelection(version.id, 1)], [player.id for player in players]
             )
-            play_units: list[PlayUnit] = []
-            for theme in themes:
-                question_rows = list(
-                    (
-                        await session.execute(
-                            select(PacketQuestionRecord, QuestionRevisionRecord.question_id)
-                            .join(
-                                QuestionRevisionRecord,
-                                QuestionRevisionRecord.id
-                                == PacketQuestionRecord.question_revision_id,
-                            )
-                            .where(
-                                PacketQuestionRecord.packet_version_id == version.id,
-                                PacketQuestionRecord.theme_revision_id == theme.id,
-                            )
-                            .order_by(PacketQuestionRecord.position)
+            if ruleset.key == "si":
+                for unit in play_units:
+                    values = tuple(unit.metadata["question_values"])
+                    if values not in (settings.question_values, (0, *settings.question_values)):
+                        raise ValueError(
+                            "Packet content does not match the tournament SI question_values"
                         )
-                    ).all()
-                )
-                values = tuple(placement.value for placement, _ in question_rows)
-                if values not in (settings.question_values, (0, *settings.question_values)):
-                    raise ValueError(
-                        "Packet content does not match the tournament SI question_values"
-                    )
-                claims = (ExposureClaim("theme", theme.theme_id),) + tuple(
-                    ExposureClaim("question", question_id) for _, question_id in question_rows
-                )
-                conflict = await session.scalar(
-                    select(PlayerExposureClaimRecord.id)
-                    .where(
-                        PlayerExposureClaimRecord.player_id.in_([player.id for player in players]),
-                        PlayerExposureClaimRecord.state.in_(("reserved", "burnt")),
-                        or_(
-                            *[
-                                (PlayerExposureClaimRecord.claim_namespace == claim.namespace)
-                                & (PlayerExposureClaimRecord.claim_id == claim.identity)
-                                for claim in claims
-                            ]
-                        ),
-                    )
-                    .limit(1)
-                )
-                if conflict is None:
-                    play_units.append(
-                        PlayUnit(
-                            kind="si_theme",
-                            logical_id=theme.theme_id,
-                            revision_id=theme.id,
-                            packet_version_id=version.id,
-                            packet_order=1,
-                            position=theme.position,
-                            question_revision_ids=tuple(
-                                placement.question_revision_id for placement, _ in question_rows
-                            ),
-                            claims=claims,
-                            metadata={"question_values": list(values)},
-                        )
-                    )
+            if not settings.minimum_players <= len(players) <= settings.maximum_players:
+                raise ValueError("ruleset_player_limit_exceeded")
             plan = ruleset.prepare_assignment(
                 player_count=len(players),
                 packet_version_ids=(version.id,),
@@ -391,15 +356,7 @@ class PersistentGameService:
                     selection_order=1,
                 )
             )
-            for position, play_unit in enumerate(plan.play_units, 1):
-                session.add(
-                    GameThemeRecord(
-                        game_id=game.id,
-                        theme_revision_id=play_unit.revision_id,
-                        source_packet_version_id=version.id,
-                        position=position,
-                    )
-                )
+            await self._materialize_plan(session, game, plan)
             for seat, player in enumerate(players, 1):
                 membership = await session.get(
                     TournamentMembershipRecord, (context.tournament_id, player.id)
@@ -430,19 +387,10 @@ class PersistentGameService:
                                 packet_version_id=play_unit.packet_version_id,
                                 claim_namespace=claim.namespace,
                                 claim_id=claim.identity,
+                                state="burnt" if ruleset.key == "7o3x" else "reserved",
+                                burnt_at=now if ruleset.key == "7o3x" else None,
                             )
                         )
-            sequence = 0
-            for play_unit in plan.play_units:
-                for question_revision_id in play_unit.question_revision_ids:
-                    sequence += 1
-                    session.add(
-                        QuestionRoundRecord(
-                            game_id=game.id,
-                            question_revision_id=question_revision_id,
-                            sequence=sequence,
-                        )
-                    )
             await self._event(
                 session,
                 game.id,
@@ -461,6 +409,36 @@ class PersistentGameService:
             )
             await session.flush()
             return await self._snapshot(session, game)
+
+    @staticmethod
+    async def _materialize_plan(
+        session: AsyncSession, game: GameRecord, plan: AssignmentPlan,
+    ) -> None:
+        """Both assignment paths pin the same ordered provenance, never fake SI content."""
+        sequence = 0
+        for position, unit in enumerate(plan.play_units, 1):
+            if plan.ruleset_key == "7o3x":
+                placements = tuple(await session.scalars(
+                    select(FlatPacketQuestionRecord)
+                    .where(FlatPacketQuestionRecord.packet_version_id == unit.packet_version_id)
+                    .order_by(FlatPacketQuestionRecord.position)
+                ))
+                if tuple(p.question_revision_id for p in placements) != unit.question_revision_ids:
+                    raise ValueError("one_complete_flat_packet_required")
+                questions = [(p.position, p.question_revision_id) for p in placements]
+            else:
+                session.add(GameThemeRecord(
+                    game_id=game.id, theme_revision_id=unit.revision_id,
+                    source_packet_version_id=unit.packet_version_id, position=position,
+                ))
+                questions = list(enumerate(unit.question_revision_ids, 1))
+            for source_position, revision_id in questions:
+                sequence += 1
+                session.add(QuestionRoundRecord(
+                    game_id=game.id, question_revision_id=revision_id, sequence=sequence,
+                    source_packet_version_id=unit.packet_version_id,
+                    source_position=source_position,
+                ))
 
     async def observable_games(
         self, tournament_id: UUID, player_id: UUID
@@ -583,10 +561,18 @@ class PersistentGameService:
             or mode == "unlimited"
             or (mode == "burnt-only" and fresh_count == 0)
         )
+        ruleset_version = await session.get(
+            GameRulesetVersionRecord, game.game_ruleset_version_id
+        )
         return {
             "id": game.id,
             "status": game.status,
             "phase": game.phase,
+            "ruleset": (
+                {"key": ruleset_version.key, "version": ruleset_version.version}
+                if ruleset_version is not None
+                else None
+            ),
             "participant_count": len(participants),
             "participants": participants,
             "observing": bool(observing),
@@ -698,6 +684,7 @@ class PersistentGameService:
         confirm_fresh: bool = False,
     ) -> ObservationResult:
         async with self.database.transaction() as session:
+            await lock_author_exposure(session)
             game = await self._locked_game(session, game_id)
             self._require(game.status in {"lobby", "active"}, "Game is not ongoing")
             player = await session.scalar(
@@ -778,7 +765,7 @@ class PersistentGameService:
                 observer.active = True
                 observer.joined_at = now
                 observer.left_at = None
-            content_disclosed = await session.scalar(
+            content_disclosed = True if self._is_flat(game) else await session.scalar(
                 select(GameEventRecord.id)
                 .where(
                     GameEventRecord.game_id == game.id,
@@ -867,7 +854,7 @@ class PersistentGameService:
                 )
                 .limit(1)
             )
-            if revealed is None:
+            if revealed is None or game.status == "lobby":
                 events = await self._cancel_before_theme_reveal(session, game, participant)
                 self._bump(game)
                 await session.flush()
@@ -907,8 +894,9 @@ class PersistentGameService:
                             PlayerQuestionStateRecord.eligible.is_(True),
                         )
                     )
-                    if remaining == 0 and game.accepted_buzzer_id is None:
-                        events.append(
+                    if (remaining == 0 and game.accepted_buzzer_id is None
+                            and not self._is_flat(game)):
+                        events.extend(
                             await self._close_round(session, game, "all_active_players_exhausted")
                         )
             events.append(
@@ -951,6 +939,12 @@ class PersistentGameService:
         ).scalars()
         for participant in participants:
             participant.active = False
+        observers = await session.scalars(select(GameObserverRecord).where(
+            GameObserverRecord.game_id == game.id, GameObserverRecord.active.is_(True),
+        ))
+        for observer in observers:
+            observer.active = False
+            observer.left_at = now
         exposure_claims = (
             await session.execute(
                 select(PlayerExposureClaimRecord).where(
@@ -968,9 +962,10 @@ class PersistentGameService:
                 game.id,
                 "game_cancelled",
                 {
-                    "reason": "player_abandoned_before_theme_reveal",
+                    "reason": ("player_abandoned_before_join"
+                               if self._is_flat(game) else "player_abandoned_before_theme_reveal"),
                     "participant_id": str(abandoning_participant.id),
-                    "claims_burnt": False,
+                    "claims_burnt": self._is_flat(game),
                     "rating_changes": False,
                 },
             )
@@ -1043,7 +1038,7 @@ class PersistentGameService:
                         "no_players_joined" if joined_count == 0 else "not_all_players_joined"
                     ),
                     "joined_player_count": joined_count,
-                    "claims_burnt": False,
+                    "claims_burnt": self._is_flat(game),
                     "rating_changes": False,
                 },
             )
@@ -1101,10 +1096,11 @@ class PersistentGameService:
                     PlayerQuestionStateRecord(
                         round_id=game.current_round_id,
                         participant_id=participant.id,
+                        eligible=game.bananza or participant.outcome is None,
                     )
                 )
             elif not state.attempted:
-                state.eligible = True
+                state.eligible = game.bananza or participant.outcome is None
         event = await self._event(
             session,
             game.id,
@@ -1157,10 +1153,10 @@ class PersistentGameService:
                 and game.buzz_deadline is not None
                 and datetime.now(UTC) >= game.buzz_deadline
             ):
-                event = await self._close_round(session, game, "buzz_timeout")
+                events = await self._close_round(session, game, "buzz_timeout")
                 self._bump(game)
                 await session.flush()
-                return Transition(False, (event,), await self._snapshot(session, game))
+                return Transition(False, tuple(events), await self._snapshot(session, game))
             participant = await self._participant(session, game.id, telegram_user_id)
             state = await session.scalar(
                 select(PlayerQuestionStateRecord)
@@ -1171,7 +1167,8 @@ class PersistentGameService:
                 .with_for_update()
             )
             self._require(
-                state is not None and state.eligible and not state.attempted,
+                state is not None and state.eligible and not state.attempted
+                and (game.bananza or participant.outcome is None),
                 "Player is not eligible to buzz",
             )
             order = (
@@ -1601,7 +1598,7 @@ class PersistentGameService:
                             "source": "manager",
                         },
                     ),
-                    correction,
+                    *correction,
                 ]
                 events.extend(await self._complete_after_appeal(session, game))
                 accepted = True
@@ -1742,7 +1739,7 @@ class PersistentGameService:
             elif (
                 game.accepted_buzzer_id is None and game.buzz_deadline and now >= game.buzz_deadline
             ):
-                events = [await self._close_round(session, game, "buzz_timeout")]
+                events = await self._close_round(session, game, "buzz_timeout")
             else:
                 return Transition(False, (), await self._snapshot(session, game))
             self._bump(game)
@@ -1798,12 +1795,15 @@ class PersistentGameService:
                 return Transition(False, (), await self._snapshot(session, game))
             elif await sync_delivery_deadline(session, game):
                 if (
-                    game.phase == "intermission"
+                    (
+                        game.phase == "intermission"
+                        or game.progression_stage == "question_reveal_start"
+                    )
                     and game.progression_deadline is not None
                     and game.progression_deadline <= now
                 ):
-                    # The durable worker keys jobs by deadline. Recheck if the answer
-                    # is still pending so a later terminal failure cannot stall play.
+                    # The durable worker keys jobs by deadline. Recheck pending
+                    # delivery in case it fails without a receipt to wake the game.
                     game.progression_deadline = now + timedelta(milliseconds=250)
                 return Transition(False, (), await self._snapshot(session, game))
             elif (
@@ -1840,7 +1840,7 @@ class PersistentGameService:
                 and game.buzz_deadline is not None
                 and now >= game.buzz_deadline
             ):
-                events = [await self._close_round(session, game, "buzz_timeout")]
+                events = await self._close_round(session, game, "buzz_timeout")
             else:
                 return Transition(False, (), await self._snapshot(session, game))
             self._bump(game)
@@ -2261,6 +2261,11 @@ class PersistentGameService:
     async def _progress_game(self, session: AsyncSession, game: GameRecord) -> list[dict[str, Any]]:
         now = datetime.now(UTC)
         if game.phase == "countdown" and game.progression_stage == "ready_countdown":
+            if self._is_flat(game):
+                game.phase = "intermission"
+                game.progression_stage = "question_start"
+                game.progression_deadline = now + self._settings(game).message_delta
+                return [await self._event(session, game.id, "game_started", {})]
             theme_rows = (
                 await session.execute(
                     select(
@@ -2471,6 +2476,7 @@ class PersistentGameService:
         if next_round is None:
             return await self._finalize(session, game)
 
+        activation = await self._activate_bananza(session, game)
         now = datetime.now(UTC)
         settings = self._settings(game)
         next_round.status = "active"
@@ -2492,8 +2498,24 @@ class PersistentGameService:
         ).scalars()
         for participant in participants:
             session.add(
-                PlayerQuestionStateRecord(round_id=next_round.id, participant_id=participant.id)
+                PlayerQuestionStateRecord(
+                    round_id=next_round.id, participant_id=participant.id,
+                    eligible=game.bananza or participant.outcome is None,
+                )
             )
+        if self._is_flat(game):
+            header = await self._event(
+                session, game.id, "question_started",
+                {"round_id": str(next_round.id), "sequence": next_round.sequence},
+            )
+            if settings.message_delay == 0:
+                return [*activation, header, *await self._begin_question_reveal(session, game)]
+            # The numbered question header is its own message: the reveal routine,
+            # and therefore the buzz/answer deadlines, start only after the
+            # configured message delay, reusing the shared progression stage.
+            game.progression_stage = "question_reveal_start"
+            game.progression_deadline = now + settings.message_delta
+            return [*activation, header]
         placement = await self._placement(session, game, next_round)
         events = [
             await self._event(
@@ -2633,7 +2655,15 @@ class PersistentGameService:
         session: AsyncSession,
         game: GameRecord,
         round_record: QuestionRoundRecord,
-    ) -> PacketQuestionRecord:
+    ) -> PacketQuestionRecord | FlatPacketQuestionRecord:
+        if PersistentGameService._is_flat(game):
+            placement = await session.get(
+                FlatPacketQuestionRecord,
+                (round_record.source_packet_version_id, round_record.source_position),
+            )
+            assert placement is not None
+            assert placement.question_revision_id == round_record.question_revision_id
+            return placement
         placement = await session.scalar(
             select(PacketQuestionRecord)
             .join(
@@ -2739,13 +2769,96 @@ class PersistentGameService:
                 {
                     "telegram_user_id": player.telegram_user_id,
                     "display_name": player.public_nickname,
-                    "score": participant.score,
+                    "score": (PersistentGameService._counts(participant).to_dict()
+                              if PersistentGameService._is_flat(game) else participant.score),
+                    **(PersistentGameService._counter_payload(participant)
+                       if PersistentGameService._is_flat(game) else {}),
                     "active": participant.active,
                     "abandoned": participant.abandoned_at is not None and not participant.active,
                 }
                 for participant, player in rows
             ]
         }
+
+    @staticmethod
+    def _counts(participant: GameParticipantRecord) -> AnswerCounts:
+        return AnswerCounts(participant.correct_count, participant.incorrect_count)
+
+    @staticmethod
+    def _counter_payload(participant: GameParticipantRecord) -> dict[str, Any]:
+        return {
+            "correct_count": participant.correct_count,
+            "incorrect_count": participant.incorrect_count,
+            "outcome": participant.outcome,
+            "winning_order": participant.winning_order,
+        }
+
+    async def _activate_bananza(
+        self, session: AsyncSession, game: GameRecord,
+    ) -> list[dict[str, Any]]:
+        """Latch continuation once, under the game lock; never reopen finished games."""
+        if not self._is_flat(game) or game.bananza or game.status != "active":
+            return []
+        players = list(await session.scalars(select(GameParticipantRecord).where(
+            GameParticipantRecord.game_id == game.id,
+            GameParticipantRecord.is_chair.is_(False),
+        )))
+        if not players or any(p.outcome not in {"won", "lost"} for p in players):
+            return []
+        game.bananza = True
+        if game.phase == "question":
+            by_id = {p.id: p for p in players}
+            states = await session.scalars(select(PlayerQuestionStateRecord).where(
+                PlayerQuestionStateRecord.round_id == game.current_round_id,
+            ))
+            for state in states:
+                player = by_id.get(state.participant_id)
+                state.eligible = bool(
+                    player and player.active and player.joined and not state.attempted
+                )
+        return [await self._event(session, game.id, "bananza_activated", {})]
+
+    async def _recalculate_counts(self, session: AsyncSession, game: GameRecord) -> None:
+        """Replay effective judgments, not gameplay: first chronological crossing wins.
+
+        Later real attempts remain facts even if a correction retroactively crosses a
+        target sooner. No hypothetical answer is introduced and nothing is replayed.
+        """
+        participants = list(await session.scalars(select(GameParticipantRecord).where(
+            GameParticipantRecord.game_id == game.id,
+        )))
+        by_id = {item.id: item for item in participants}
+        facts: dict[UUID, list[EffectiveAnswer]] = {item.id: [] for item in participants}
+        settings = self._settings(game)
+        attempts = await session.scalars(select(AnswerAttemptRecord).join(
+            QuestionRoundRecord, QuestionRoundRecord.id == AnswerAttemptRecord.round_id,
+        ).where(QuestionRoundRecord.game_id == game.id).order_by(
+            QuestionRoundRecord.sequence, AnswerAttemptRecord.attempt_number,
+        ))
+        for attempt in attempts:
+            if not attempt.competitive:
+                continue
+            assert attempt.answer_event_sequence is not None
+            facts[attempt.participant_id].append(EffectiveAnswer(
+                attempt.answer_event_sequence,
+                None if attempt.neutralized else attempt.final_correct,
+            ))
+        for item in participants:
+            result = recalculate_answers(facts[item.id], settings)
+            item.correct_count = result.counts.correct
+            item.incorrect_count = result.counts.incorrect
+            item.outcome = result.outcome
+            item.winning_order = result.winning_order
+        if game.status == "active" and game.phase == "question":
+            states = await session.scalars(select(PlayerQuestionStateRecord).where(
+                PlayerQuestionStateRecord.round_id == game.current_round_id,
+            ))
+            for state in states:
+                item = by_id[state.participant_id]
+                state.eligible = (
+                    item.active and item.joined and not state.attempted
+                    and (game.bananza or item.outcome is None)
+                )
 
     async def _record_attempt(
         self,
@@ -2766,7 +2879,7 @@ class PersistentGameService:
             text=revision.text,
             answer=revision.answer,
             commentary=revision.commentary,
-            value=placement.value,
+            value=None if self._is_flat(game) else placement.value,
             accepted_answers=tuple(revision.accepted_answers),
             rejected_answers=tuple(revision.rejected_answers),
             form=revision.form,
@@ -2793,10 +2906,14 @@ class PersistentGameService:
             timed_out=timed_out,
             original_correct=correct,
             final_correct=correct,
+            competitive=not (self._is_flat(game) and game.bananza),
         )
         session.add(attempt)
         await session.flush()
-        delta = ruleset.score_answer(placement.value, correct, self._settings(game))
+        flat = self._is_flat(game)
+        delta = Decimal(0) if flat else ruleset.score_answer(
+            placement.value, correct, self._settings(game)
+        )
         session.add(
             ScoreLedgerRecord(
                 game_id=game.id,
@@ -2804,6 +2921,8 @@ class PersistentGameService:
                 round_id=round_record.id,
                 attempt_id=attempt.id,
                 delta=delta,
+                correct_delta=int(correct) if flat and attempt.competitive else 0,
+                incorrect_delta=int(not correct) if flat and attempt.competitive else 0,
                 reason=(
                     "correct_answer"
                     if correct
@@ -2846,12 +2965,25 @@ class PersistentGameService:
                     "timed_out": timed_out,
                     "original_correct": correct,
                     "final_correct": correct,
-                    "score_delta": delta,
+                    **({"count_delta": {
+                        "correct": int(correct and attempt.competitive),
+                        "incorrect": int(not correct and attempt.competitive),
+                    }, "competitive": attempt.competitive}
+                       if flat else {"score_delta": delta}),
                 },
             )
         ]
-        if correct or remaining == 0:
-            events.append(await self._close_round(session, game, "answered"))
+        if flat:
+            attempt.answer_event_sequence = events[0]["sequence"]
+            if attempt.competitive:
+                await self._recalculate_counts(session, game)
+                events.append(await self._event(
+                    session, game.id, "answer_counts_updated",
+                    {"participant_id": str(participant.id), **self._counter_payload(participant)},
+                ))
+                events.extend(await self._activate_bananza(session, game))
+        if correct or (remaining == 0 and not flat):
+            events.extend(await self._close_round(session, game, "answered"))
         else:
             settings = self._settings(game)
             tokens = await self._question_tokens(session, game)
@@ -2870,7 +3002,7 @@ class PersistentGameService:
 
     async def _close_round(
         self, session: AsyncSession, game: GameRecord, reason: str
-    ) -> dict[str, Any]:
+    ) -> list[dict[str, Any]]:
         self._clear_appeal_selection(game)
         assert game.current_round_id is not None
         round_record = await session.get(QuestionRoundRecord, game.current_round_id)
@@ -2883,6 +3015,27 @@ class PersistentGameService:
         game.answer_deadline = None
         placement = await self._placement(session, game, round_record)
         settings = self._settings(game)
+        if self._is_flat(game):
+            game.progression_stage = "next_question"
+            game.progression_deadline = datetime.now(UTC) + settings.between_questions_delta
+            events = [await self._event(
+                session, game.id, "question_completed",
+                {"round_id": str(round_record.id), "reason": reason},
+            )]
+            # Flat scalar deltas are always zero. Each effective competitive
+            # attempt changes one counter; practice/neutralized attempts change
+            # neither. Use the same facts as counter recalculation, not SI points
+            # or delivery cache state (and the indexed round/attempt lookup).
+            changed = await session.scalar(select(AnswerAttemptRecord.id).where(
+                AnswerAttemptRecord.round_id == round_record.id,
+                AnswerAttemptRecord.competitive.is_(True),
+                AnswerAttemptRecord.neutralized.is_(False),
+            ).limit(1))
+            if changed is not None:
+                events.append(await self._scoreboard_event(
+                    session, game, reason="question_completed",
+                ))
+            return events
         last_question_position = await session.scalar(
             select(func.max(PacketQuestionRecord.position)).where(
                 PacketQuestionRecord.packet_version_id == placement.packet_version_id,
@@ -2896,12 +3049,12 @@ class PersistentGameService:
             game.progression_stage = "next_question"
             delay = settings.between_questions_delta
         game.progression_deadline = datetime.now(UTC) + delay
-        return await self._event(
+        return [await self._event(
             session,
             game.id,
             "question_completed",
             {"round_id": str(round_record.id), "reason": reason},
-        )
+        )]
 
     async def _resolve_vote(
         self,
@@ -2938,7 +3091,7 @@ class PersistentGameService:
             )
             correction = await self._apply_appeal_correction(session, game, appeal)
             self._resume_game_after_appeal(game, appeal)
-            return [resolution, correction]
+            return [resolution, *correction]
         if appeal.escalation_enabled:
             appeal.status = "awaiting_escalation"
             appeal.escalation_deadline = (
@@ -3021,7 +3174,7 @@ class PersistentGameService:
 
     async def _apply_appeal_correction(
         self, session: AsyncSession, game: GameRecord, appeal: AppealRecord
-    ) -> dict[str, Any]:
+    ) -> list[dict[str, Any]]:
         target = await session.get(AnswerAttemptRecord, appeal.target_attempt_id)
         assert target is not None
         round_record = await session.get(QuestionRoundRecord, appeal.round_id)
@@ -3055,16 +3208,27 @@ class PersistentGameService:
                 .limit(1)
             )
             assert original is not None
-            if attempt.id == target.id:
+            previous_correct = int(attempt.final_correct and not attempt.neutralized)
+            previous_incorrect = int(not attempt.final_correct and not attempt.neutralized)
+            neutralized = attempt.id != target.id
+            if not neutralized:
                 final_correct = appeal.kind == "accept_incorrect"
-                desired = ruleset.score_answer(placement.value, final_correct, settings)
+                desired = (Decimal(0) if self._is_flat(game)
+                           else ruleset.score_answer(placement.value, final_correct, settings))
             else:
                 final_correct = False
                 desired = Decimal(0)
             delta = Decimal(desired) - Decimal(original.delta)
+            correct_delta = (
+                int(final_correct and not neutralized) - previous_correct
+                if attempt.competitive else 0
+            )
+            incorrect_delta = (
+                int(not final_correct and not neutralized) - previous_incorrect
+                if attempt.competitive else 0
+            )
             attempt.final_correct = final_correct
-            if not delta:
-                continue
+            attempt.neutralized = neutralized
             correction = ScoreLedgerRecord(
                 game_id=game.id,
                 participant_id=attempt.participant_id,
@@ -3073,6 +3237,8 @@ class PersistentGameService:
                 appeal_id=appeal.id,
                 delta=delta,
                 reason="appeal_correction",
+                correct_delta=correct_delta if self._is_flat(game) else 0,
+                incorrect_delta=incorrect_delta if self._is_flat(game) else 0,
                 correction_of_id=original.id,
             )
             session.add(correction)
@@ -3084,16 +3250,23 @@ class PersistentGameService:
                     "participant_id": str(participant.id),
                     "attempt_id": str(attempt.id),
                     "delta": delta,
+                    "correct_delta": correct_delta if self._is_flat(game) else 0,
+                    "incorrect_delta": incorrect_delta if self._is_flat(game) else 0,
+                    "neutralized": neutralized,
+                    "final_correct": final_correct,
                 }
             )
+        if self._is_flat(game):
+            await self._recalculate_counts(session, game)
         if game.status == "completed":
             await self._refresh_completed_results(session, game)
-        return await self._event(
+        correction = await self._event(
             session,
             game.id,
             "appeal_score_corrected",
             {"appeal_id": str(appeal.id), "corrections": corrections},
         )
+        return [correction, *await self._activate_bananza(session, game)]
 
     @staticmethod
     def _resume_game_after_appeal(game: GameRecord, appeal: AppealRecord) -> None:
@@ -3173,6 +3346,11 @@ class PersistentGameService:
                 )
             ) or 0
             participant.score = ledger_total
+            if self._is_flat(game):
+                metrics[participant.id] = ranking_key(
+                    self._counts(participant), won_at=participant.winning_order,
+                )
+                continue
             correct_rows = (
                 await session.execute(
                     select(PacketQuestionRecord.value)
@@ -3224,6 +3402,10 @@ class PersistentGameService:
                     tournament_policy_version_id=game.tournament_policy_version_id,
                     place=participant.final_place,
                     score=participant.score,
+                    correct_count=participant.correct_count if self._is_flat(game) else None,
+                    incorrect_count=participant.incorrect_count if self._is_flat(game) else None,
+                    outcome=participant.outcome,
+                    winning_order=participant.winning_order,
                 )
             )
         completed = await self._event(session, game.id, "game_completed", {})
@@ -3614,11 +3796,15 @@ class PersistentGameService:
                     {
                         "participant_id": str(item.id),
                         "place": item.final_place,
-                        "score": item.score,
+                        "score": (self._counts(item).to_dict()
+                                  if self._is_flat(game) else item.score),
+                        **(self._counter_payload(item) if self._is_flat(game) else {}),
                     }
                     for item in sorted(participants, key=lambda item: item.final_place or 99)
                 ],
                 "rating_changes": rating_changes,
+                "ruleset_key": game.assignment_plan.get("ruleset_key", "si"),
+                "ruleset_version": game.assignment_plan.get("ruleset_version", 1),
             },
         )
 
@@ -3657,6 +3843,11 @@ class PersistentGameService:
                     )
                 )
             ) or 0
+            if self._is_flat(game):
+                metrics[participant.id] = ranking_key(
+                    self._counts(participant), won_at=participant.winning_order,
+                )
+                continue
             correct_values = list(
                 (
                     await session.execute(
@@ -3704,6 +3895,11 @@ class PersistentGameService:
             if result is not None:
                 result.place = participant.final_place
                 result.score = participant.score
+                if self._is_flat(game):
+                    result.correct_count = participant.correct_count
+                    result.incorrect_count = participant.incorrect_count
+                    result.outcome = participant.outcome
+                    result.winning_order = participant.winning_order
         return ranked
 
     @staticmethod
@@ -3812,9 +4008,14 @@ class PersistentGameService:
                         and participant.abandoned_at is not None
                         and not await self._has_later_game(session, participant)
                     ),
-                    score=participant.score,
+                    score=(self._counts(participant).to_dict()
+                           if self._is_flat(game) else participant.score),
                     place=participant.final_place,
                     rating=await self._tournament_rating(session, game.tournament_id, player.id),
+                    correct_count=participant.correct_count,
+                    incorrect_count=participant.incorrect_count,
+                    outcome=participant.outcome,
+                    winning_order=participant.winning_order,
                 )
                 for participant, player in participant_rows
             ]
@@ -3884,7 +4085,7 @@ class PersistentGameService:
                 question = QuestionSnapshot(
                     round_id=round_record.id,
                     sequence=round_record.sequence,
-                    value=placement.value,
+                    value=None if self._is_flat(game) else placement.value,
                     text=visible_text,
                     form=revision.form,
                     attempted_player_ids=tuple(
@@ -3912,9 +4113,14 @@ class PersistentGameService:
                             timed_out=attempt.timed_out,
                             original_correct=attempt.original_correct,
                             final_correct=attempt.final_correct,
+                            neutralized=attempt.neutralized,
+                            competitive=attempt.competitive,
                         )
                         for attempt, player_id in attempt_rows
                     ),
+                    question_revision_id=round_record.question_revision_id,
+                    source_packet_version_id=round_record.source_packet_version_id,
+                    source_position=round_record.source_position,
                 )
         ruleset_version = await session.get(GameRulesetVersionRecord, game.game_ruleset_version_id)
         assert ruleset_version is not None
@@ -3966,6 +4172,7 @@ class PersistentGameService:
             status=game.status,
             phase=game.phase,
             paused=game.paused,
+            bananza=game.bananza,
             packet_version_ids=tuple(
                 UUID(value) for value in game.assignment_plan["packet_version_ids"]
             ),
@@ -3988,8 +4195,14 @@ class PersistentGameService:
         )
 
     @staticmethod
-    def _settings(game: GameRecord) -> GameSettings:
+    def _settings(game: GameRecord) -> GameSettings | SevenOThreeXSettings:
+        if PersistentGameService._is_flat(game):
+            return SevenOThreeXSettings.from_mapping(game.assignment_plan["parameters"])
         return GameSettings.from_mapping(game.assignment_plan["parameters"])
+
+    @staticmethod
+    def _is_flat(game: GameRecord) -> bool:
+        return game.assignment_plan.get("ruleset_key") == "7o3x"
 
     async def _ruleset(self, session: AsyncSession, game: GameRecord):
         version = await session.get(GameRulesetVersionRecord, game.game_ruleset_version_id)

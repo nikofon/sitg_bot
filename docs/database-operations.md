@@ -60,6 +60,26 @@ chain require an intentional reset; stamping them with this revision is unsuppor
 Subsequent schema changes require new ordered migrations.
 
 Run `alembic upgrade head` against the server database before restarting after an update.
+Revision `0026_bananza_continuation` adds the persisted automatic Bananza flag and each
+answer's competitive/practice scope. Historical games default to no continuation and historical
+answers remain competitive; migration/read recovery never reopens finished games. Practice
+answers retain ordinary content history but contribute zero official score facts. Do not
+downgrade a database with Bananza history: removing answer scope would lose that distinction.
+Revision `0025_register_7o3x_descriptors` registers the active descriptors for the flat
+ruleset: `game_ruleset_versions` (`7o3x`, version 1, display name exactly `7o3x`) and
+`tournament_type_versions` (`ladder`, version 2, `compatible_rulesets: ["si", "7o3x"]`).
+Classic stays SI-only. The revision owns exactly these two canonical rows (deterministic
+ids plus the full expected contract): absent rows are inserted, exactly matching rows make
+re-runs idempotent and reactivate a legitimately retired canonical row, and any non-owned
+or divergent row at the same (key, version) refuses the upgrade atomically rather than
+being normalized. Downgrade deletes only unpinned positively identified canonical rows,
+retires pinned ones, and never touches other rows. The revision must ship together with
+the registry composition in `registries.py`.
+Revision `0023_flat_packet_content` adds `packet_versions.content_schema` (non-null, legacy
+server default `si.packet.v1`) and ordered `flat_packet_questions` placements referencing
+existing question revisions. It changes no SI placements, game snapshots or ruleset seeds,
+and does not activate 7o3x. Downgrading discards flat placements; do not downgrade a database
+whose flat content must be retained.
 Revision `0022_paused_game_inactivity` adds the persisted paused inactivity deadline and its
 index. Apply it before deploying the server change. Already-paused active games receive a
 full seven-day window from migration time; no existing game is immediately expired from

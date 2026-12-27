@@ -8,7 +8,7 @@ from uuid import UUID
 
 import pytest
 from sqlalchemy import select
-from test_telegram_gameplay_integration import act, assigned_game
+from test_telegram_gameplay_integration import act, assigned_game, flat_assigned_game
 from test_telegram_gameplay_integration import database_url as database_url
 
 from sitg_bot.application.protocol import ApplicationProtocolClient
@@ -24,23 +24,30 @@ pytestmark = pytest.mark.integration
 
 
 async def reading_game(
-    database, monkeypatch, *, instantaneous=False, token_delay=0.6, target_chars=5,
+    database, monkeypatch, *, instantaneous=False, token_delay=0.6, target_chars=5, flat=False,
 ):
-    fixture, game_id = await assigned_game(database, 2)
+    if flat:
+        fixture, games, game_id = await flat_assigned_game(database, player_count=2)
+        opening_settings = {"message_delay": 1, "between_questions_delay": 3}
+    else:
+        fixture, game_id = await assigned_game(database, 2)
+        games = PersistentGameService(database)
+        opening_settings = {
+            "game_start_to_first_theme_delay": 0, "theme_to_first_question_delay": 0,
+            "question_cost_announcement_delay": 1,
+        }
     async with database.transaction() as session:
         game = await session.get(GameRecord, game_id)
         game.assignment_plan = {**game.assignment_plan, "parameters": {
-            **game.assignment_plan["parameters"],
-            "ready_delay": 0, "game_start_to_first_theme_delay": 0,
-            "theme_to_first_question_delay": 0, "question_cost_announcement_delay": 1,
-            "question_token_target_chars": target_chars,
+            **game.assignment_plan["parameters"], **opening_settings, "ready_delay": 0,
+            "question_token_target_chars": 10 if flat else target_chars,
             "question_token_delay": 0 if instantaneous else token_delay,
             "buzz_timer_countdown_delay": 0.4, "buzz_timeout": 2, "answer_timeout": 3,
         }}
     service = TelegramGameService(database)
-    games = PersistentGameService(database)
-    for player in fixture.inputs:
-        await act(service, player, game_id, "join")
+    if not flat:
+        for player in fixture.inputs:
+            await act(service, player, game_id, "join")
 
     class Clock(datetime):
         current = datetime.now(UTC)
@@ -59,13 +66,6 @@ async def reading_game(
     monkeypatch.setattr("sitg_bot.bot.game_delivery.time", SimpleNamespace(
         time=lambda: Clock.current.timestamp(),
     ))
-    for _ in range(10):
-        view = await service.view(fixture.inputs[0].telegram_user_id, game_id)
-        if view["phase"] == "question":
-            break
-        await games.progress_due(game_id)
-    assert view["phase"] == "question"
-
     async def request(method, **params):
         chat = params.pop("telegram_user_id")
         target = UUID(params.pop("game_id"))
@@ -102,10 +102,28 @@ async def reading_game(
             player.telegram_user_id, game_id,
             key="_delivery_timing", value={"enabled": True},
         )
-    cost = await latest("question_cost_announced")
-    await deliver(cost, 0)
+    if flat:
+        assert (await games.progress_due(game_id)).accepted
+        start = await latest("game_started")
+        for index in range(2):
+            await deliver(start, index)
+        Clock.advance(1)
+        assert (await games.progress_due(game_id)).accepted
+        opening = await latest("question_started")
+        Clock.advance(10)
+        waiting = await games.progress_due(game_id)
+        assert not waiting.accepted
+        assert waiting.snapshot.progression_deadline > Clock.current
+    else:
+        for _ in range(10):
+            view = await service.view(fixture.inputs[0].telegram_user_id, game_id)
+            if view["phase"] == "question":
+                break
+            await games.progress_due(game_id)
+        opening = await latest("question_cost_announced")
+    await deliver(opening, 0)
     Clock.advance(0.3)
-    await deliver(cost, 1)
+    await deliver(opening, 1)
     Clock.advance(0.99)
     assert not (await games.progress_due(game_id)).accepted
     Clock.advance(0.01)
@@ -114,9 +132,10 @@ async def reading_game(
     Clock.advance(10)
     assert not (await games.progress_due(game_id)).accepted
     await deliver(first, 0)
-    assert bot.send_message.await_args.args[1] == (
-        "Question 10 ✅" if instantaneous else "Question"
-    )
+    expected_text = "Delivery" if flat else "Question"
+    if instantaneous:
+        expected_text = "Delivery question 0 ✅" if flat else "Question 10 ✅"
+    assert bot.send_message.await_args.args[1] == expected_text
     return SimpleNamespace(
         fixture=fixture, game_id=game_id, service=service, games=games, clock=Clock,
         bot=bot, delivery=delivery, deliver=deliver, latest=latest, first=first,
@@ -175,12 +194,13 @@ async def test_delivery_receipt_schedules_50ms_chunk_without_polling_game_jobs(
 
 
 @pytest.mark.parametrize("outcome", ["buzz_timeout", "answer_in_time", "answer_timeout"])
+@pytest.mark.parametrize("flat", [False, True], ids=["SI", "7o3x"])
 async def test_delayed_reveal_preserves_full_buzz_and_answer_windows(
-    database_url, monkeypatch, outcome,
+    database_url, monkeypatch, outcome, flat,
 ):
     database = Database(database_url)
     try:
-        state = await reading_game(database, monkeypatch)
+        state = await reading_game(database, monkeypatch, flat=flat)
         clock, games, game_id = state.clock, state.games, state.game_id
         clock.advance(0.2)
         assert not (await games.progress_due(game_id)).accepted
@@ -196,7 +216,9 @@ async def test_delayed_reveal_preserves_full_buzz_and_answer_windows(
         assert not (await games.expire(game_id)).accepted
         await state.deliver(final, 0)
         await state.deliver(final, 1)
-        assert state.bot.edit_message_text.await_args.args[0] == "Question 10 ✅"
+        assert state.bot.edit_message_text.await_args.args[0] == (
+            "Delivery question 0 ✅" if flat else "Question 10 ✅"
+        )
         games = PersistentGameService(database)  # A restarted worker uses the durable receipts.
         clock.advance(0.39)
         assert not (await games.progress_due(game_id)).accepted
@@ -231,8 +253,19 @@ async def test_delayed_reveal_preserves_full_buzz_and_answer_windows(
         view = await state.service.view(state.fixture.inputs[0].telegram_user_id, game_id)
         assert view["answer_deadline"] == clock.current + timedelta(seconds=3)
         clock.advance(2.99 if outcome == "answer_in_time" else 3.01)
-        result = await games.answer(game_id, state.fixture.inputs[0].telegram_user_id, "answer 10")
+        answer = "Delivery answer 0" if flat else "answer 10"
+        result = await games.answer(game_id, state.fixture.inputs[0].telegram_user_id, answer)
         assert result.accepted is (outcome == "answer_in_time")
+        if flat and result.accepted:
+            completed = await state.latest("question_completed")
+            clock.advance(10)
+            assert not (await games.progress_due(game_id)).accepted
+            for index in range(2):
+                await state.deliver(completed, index)
+            clock.advance(2.99)
+            assert not (await games.progress_due(game_id)).accepted
+            clock.advance(0.01)
+            assert (await games.progress_due(game_id)).accepted
     finally:
         await database.close()
 

@@ -3,6 +3,7 @@
 from sqlalchemy import select
 
 from sitg_bot.storage.models import (
+    FlatPacketQuestionRecord,
     PacketQuestionRecord,
     PacketVersionRecord,
     QuestionRevisionRecord,
@@ -27,7 +28,11 @@ def packet_author_ids(version_id):
         select(questions.c.author_id).join(
             PacketQuestionRecord,
             PacketQuestionRecord.question_revision_id == questions.c.content_id,
-        ).where(PacketQuestionRecord.packet_version_id == version_id)
+        ).where(PacketQuestionRecord.packet_version_id == version_id),
+        select(questions.c.author_id).join(
+            FlatPacketQuestionRecord,
+            FlatPacketQuestionRecord.question_revision_id == questions.c.content_id,
+        ).where(FlatPacketQuestionRecord.packet_version_id == version_id),
     )
 
 
@@ -45,6 +50,11 @@ def packet_author_rows(version_ids, *, include_leads=True):
             questions, PacketQuestionRecord.question_revision_id == questions.c.content_id,
         ).where(PacketQuestionRecord.packet_version_id.in_(version_ids)),
     ]
+    others.append(
+        select(FlatPacketQuestionRecord.packet_version_id, questions.c.author_id).join(
+            questions, FlatPacketQuestionRecord.question_revision_id == questions.c.content_id,
+        ).where(FlatPacketQuestionRecord.packet_version_id.in_(version_ids))
+    )
     if include_leads:
         others.append(select(PacketVersionRecord.id, PacketVersionRecord.lead_author_id).where(
             PacketVersionRecord.id.in_(version_ids),

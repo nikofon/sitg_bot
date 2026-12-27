@@ -12,7 +12,10 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sitg_bot.domain.game_rulesets import ExposureClaim, PlayUnit
+from sitg_bot.domain.packet import FLAT_PACKET_SCHEMA, FlatPacket
+from sitg_bot.domain.seven_o_three_x import QuestionIdentity, packet_play_unit
 from sitg_bot.storage.models import (
+    FlatPacketQuestionRecord,
     PacketQuestionRecord,
     PacketVersionRecord,
     PlayerExposureClaimRecord,
@@ -258,9 +261,10 @@ class SIContentAdapter:
                     cache.players.move_to_end(identity)
                 common.intersection_update(fresh)
             available.extend(replace(unit, packet_order=packet_order[version_id],
-                                     metadata={"question_values": list(
-                                         unit.metadata["question_values"]
-                                     )})
+                                     metadata={
+                                         key: list(value) if isinstance(value, tuple) else value
+                                         for key, value in unit.metadata.items()
+                                     })
                              for unit in units if unit.revision_id in common)
         return sorted(available, key=lambda unit: (unit.packet_version_id, unit.position))
 
@@ -340,6 +344,75 @@ class SIContentAdapter:
         )) for version_id, units in layouts.items()}
 
 
+@dataclass(frozen=True, slots=True)
+class SevenOThreeXContentAdapter(SIContentAdapter):
+    """Shared transactional freshness/block filtering, one indivisible ordered packet."""
+
+    key: str = "7o3x"
+    version: int = 1
+
+    async def play_unit_count(self, session, packet_version_id):
+        layouts = await self._load_layouts(session, [packet_version_id])
+        return len(layouts[packet_version_id].units)
+
+    async def _load_layouts(self, session, version_ids):
+        versions = (await session.scalars(select(PacketVersionRecord).where(
+            PacketVersionRecord.id.in_(version_ids),
+            PacketVersionRecord.content_schema == FLAT_PACKET_SCHEMA,
+        ))).all()
+        rows = (await session.execute(
+            select(FlatPacketQuestionRecord, QuestionRevisionRecord).join(
+                QuestionRevisionRecord,
+                QuestionRevisionRecord.id == FlatPacketQuestionRecord.question_revision_id,
+            ).where(FlatPacketQuestionRecord.packet_version_id.in_([v.id for v in versions]))
+            .order_by(FlatPacketQuestionRecord.packet_version_id, FlatPacketQuestionRecord.position)
+        )).all()
+        questions = {version.id: [] for version in versions}
+        for placement, revision in rows:
+            questions[placement.packet_version_id].append(
+                QuestionIdentity(revision.question_id, revision.id)
+            )
+        layouts = {version_id: _Layout((), frozenset()) for version_id in version_ids}
+        for version in versions:
+            if not questions[version.id]:
+                continue
+            unit = packet_play_unit(
+                packet_id=version.packet_id, packet_version_id=version.id,
+                questions=questions[version.id],
+            )
+            layouts[version.id] = _Layout((unit,), frozenset(
+                (claim.namespace, claim.identity) for claim in unit.claims
+            ))
+        return layouts
+
+    async def library_pages(self, session, packet_version_id):
+        stored = await PostgresPacketRepository().get(session, packet_version_id)
+        if stored is None or not isinstance(stored.packet, FlatPacket):
+            raise LookupError("Flat packet version not found")
+        rows = (await session.scalars(
+            select(QuestionRevisionRecord).join(
+                FlatPacketQuestionRecord,
+                FlatPacketQuestionRecord.question_revision_id == QuestionRevisionRecord.id,
+            ).where(FlatPacketQuestionRecord.packet_version_id == packet_version_id)
+            .order_by(FlatPacketQuestionRecord.position)
+        )).all()
+        from sitg_bot.packet_import import packet_data
+
+        return [{
+            "kind": "questions", "content_schema": FLAT_PACKET_SCHEMA,
+            "questions": [{
+                **question, "position": position,
+                "id": str(row.id), "logical_id": str(row.question_id),
+                "author": ", ".join(question["authors"]),
+                "author_id": str(row.author_ids[0]) if row.author_ids else None,
+                "author_ids": [str(value) for value in row.author_ids],
+                "inherits_theme_authors": False,
+            } for position, (question, row) in enumerate(zip(
+                packet_data(stored.packet)["questions"], rows, strict=True,
+            ), 1)],
+        }]
+
+
 class RulesetContentRegistry:
     def __init__(self, adapters: Iterable[RulesetContentAdapter] = ()) -> None:
         self._adapters: dict[tuple[str, int], RulesetContentAdapter] = {}
@@ -361,4 +434,5 @@ class RulesetContentRegistry:
             raise LookupError(f"Unsupported ruleset content: {key} version {version}") from error
 
 
-DEFAULT_CONTENT_ADAPTERS = RulesetContentRegistry((SIContentAdapter(),))
+# The default registry composition lives in sitg_bot.registries, the single owner of
+# both DEFAULT_RULESETS and DEFAULT_CONTENT_ADAPTERS.

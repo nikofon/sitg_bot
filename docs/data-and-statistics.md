@@ -162,16 +162,32 @@ Author reputation is not currently stored. Its inputs, permissions, and scale re
 to be defined; if introduced, changes should use a reasoned adjustment ledger rather
 than only an overwritten total.
 
-The player author catalogue and profiles are implemented in `services/author_profiles.py`.
-Tournament counts use distinct author registrations; question counts use logical identities,
-including retained history. Profiles include completed, presented questions from finalized SI
+The author catalogue and profiles are implemented in `services/author_profiles.py` and are
+selected per ruleset (`authors.catalogue.v1` / `authors.profile.v1` accept an optional
+`ruleset_key`; the Mini App `/authors` routes take a `ruleset` query parameter). Author
+identities are shared: one author may be credited in both rulesets, while every count and
+performance metric queries exactly one ruleset. Tournament counts use that ruleset's author
+registrations; question counts use logical identities in packets of that ruleset's content
+schema, including retained history. Catalogue and profile responses expose the selected
+`ruleset_key` and the registered descriptor `rulesets` list.
+SI profiles include completed, presented questions from finalized SI
 games with no unresolved appeals. They show presentations, player-question opportunities,
 accepted buzzes and their rate, attempts, final accuracy, timeouts, and solved rate (presentations
 with at least one final correct answer divided by all presentations). Repeated plays count
 separately. Participation rows preserve opportunities even after answering or leaving clears
-current eligibility. Per-value groups use actual played values from the assigned packet/theme
-revision, not normalized values. Empty denominators display no percentage. Only aggregates
-and public author names/counts are exposed.
+current eligibility; current eligibility is never a historical denominator. Per-value groups
+use actual played values from the assigned packet/theme revision, not normalized values.
+Empty denominators display no percentage. Only aggregates and public author names/counts are
+exposed. Explicitly neutralized attempts count neither correct nor incorrect in author
+aggregates of either ruleset.
+
+Flat `7o3x` author profiles aggregate the same participation facts from finalized flat
+games pinned by the game's ruleset version and the question's logical identity across
+correction revisions: presentations, exposures (state rows, including terminal spectators
+whose current eligibility ended), accepted buzzes and rate, attempts, correct/incorrect
+counts, accuracy, timeouts, and solved rate. Flat packets carry no question values, so the
+response keeps its shape with an empty `by_value` list and never reinterprets flat facts
+through SI per-value groups or suspicion signals.
 
 ## Ruleset-independent player records and statistics
 
@@ -299,6 +315,33 @@ SI-derived player statistics may additionally include:
 
 SI ranking and the meaning of these gameplay facts are defined in
 [game-rulesets.md](game-rulesets.md).
+
+### Current flat 7o3x player statistics
+
+Player profiles use the existing per-ruleset selector: `/players/{id}` and
+`players.list.v1` accept `ruleset_key`, and the ruleset dropdown lists only rulesets with
+settled results. With `7o3x` selected, the profile serves:
+
+- `flat_statistics` from settled flat result rows: games, `won`/`lost` outcome counts,
+  total correct and incorrect answers, and accuracy over the counter pair. Neutralized
+  attempts are already excluded from the settled counters; SI per-value groups
+  (`si_question_stats`) and SI aggregates (`si_statistics`) stay `null` and are never
+  recomputed from flat facts;
+- the shared ruleset-keyed rating projection (`rating`) and placement/win-rate `stats`,
+  which are ruleset-independent and read the selected ruleset's results only;
+- game cards whose participant rows add `correct_count`, `incorrect_count`, `outcome`, and
+  `winning_order` for flat games (the retained scalar `score` column is not a flat
+  performance fact), while SI participant rows keep their scalar score and no counters;
+- the `/players/{id}/games/{game_id}` examination: flat games return `ruleset`
+  (`{key, version}`), empty `themes`, and a `questions` grid ordered by real packet
+  position with per-participant `correct`/`incorrect`/`neutralized` marks. SI games keep
+  `themes` and report `questions: null`. Neither grid exposes question text or answers.
+
+Tournament profile responses add the top-level pinned `ruleset_key`; ladder game sections
+of flat tournaments carry the same participant counter fields. Ongoing-game cards expose
+the pinned ruleset identity, and lobby/tournament packet cards expose `content_schema`,
+flat `question_count`, and `whole_packet_fresh` (see
+[lobby-architecture.md](lobby-architecture.md)).
 
 ## Stored personal data and maintenance helpers
 

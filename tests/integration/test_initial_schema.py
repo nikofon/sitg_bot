@@ -67,7 +67,7 @@ def baseline_database(monkeypatch):
         asyncio.run(manage(f'DROP DATABASE "{name}"'))
 
 
-async def assert_schema(database_url, *, empty=False):
+async def assert_schema(database_url, *, empty=False, seeds=True):
     engine = create_async_engine(database_url)
     try:
         async with engine.connect() as connection:
@@ -119,19 +119,28 @@ async def assert_schema(database_url, *, empty=False):
                 assert await connection.scalar(text("SELECT count(*) FROM alembic_version")) == 0
                 return
             assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == (
-                "0022_paused_game_inactivity"
+                "0025_register_7o3x_descriptors"
             )
+            if not seeds:
+                return
             types = (
                 await connection.execute(
                     text("SELECT key, version, rules FROM tournament_type_versions ORDER BY key")
                 )
             ).all()
-            assert [(row.key, row.version) for row in types] == [("classic", 1), ("ladder", 1)]
+            assert [(row.key, row.version) for row in types] == [
+                ("classic", 1), ("ladder", 1), ("ladder", 2)
+            ]
             assert types[0].rules["supports_hybrid_matchmaking"] is False
             assert types[1].rules["supports_hybrid_matchmaking"] is True
+            # 0025 registers Ladder v2 with 7o3x compatibility; Classic stays SI-only.
+            assert types[2].rules["compatible_rulesets"] == ["si", "7o3x"]
+            assert types[0].rules["compatible_rulesets"] == ["si"]
             assert (
-                await connection.execute(text("SELECT key, version FROM game_ruleset_versions"))
-            ).all() == [("si", 1)]
+                await connection.execute(
+                    text("SELECT key, version FROM game_ruleset_versions ORDER BY key, version")
+                )
+            ).all() == [("7o3x", 1), ("si", 1)]
     finally:
         await engine.dispose()
 
@@ -150,7 +159,7 @@ def test_chat_library_merge_from_each_branch(baseline_database, start_revision):
             async with engine.connect() as connection:
                 assert (
                     await connection.execute(text("SELECT version_num FROM alembic_version"))
-                ).scalars().all() == ["0022_paused_game_inactivity"]
+                ).scalars().all() == ["0025_register_7o3x_descriptors"]
                 # Both branches' schema changes must be present.
                 await connection.execute(text("SELECT match_id FROM classic_chats LIMIT 0"))
                 await connection.execute(text(
@@ -275,7 +284,7 @@ def test_swiss_migration_refuses_to_discard_existing_swiss_stages(baseline_datab
                 assert view["stages"][0]["players_per_game"] == 4
                 assert len(view["stages"][0]["rounds"]) == 3
                 assert await session.scalar(text("SELECT version_num FROM alembic_version")) == (
-                    "0022_paused_game_inactivity"
+                    "0025_register_7o3x_descriptors"
                 )
         finally:
             await database.close()

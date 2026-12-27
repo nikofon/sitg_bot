@@ -7,6 +7,8 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
+MAX_PLAYERS = 12
+
 MAX_THEME_COUNT = "max"
 """Sentinel stored in raw settings dicts: use every theme of the selected packets."""
 
@@ -42,8 +44,11 @@ class GameSettings:
     def __post_init__(self) -> None:
         for name in ("minimum_players", "maximum_players"):
             value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 12:
-                raise ValueError(f"{name} must be between 1 and 12")
+            if (
+                isinstance(value, bool) or not isinstance(value, int)
+                or not 1 <= value <= MAX_PLAYERS
+            ):
+                raise ValueError(f"{name} must be between 1 and {MAX_PLAYERS}")
         if self.minimum_players > self.maximum_players:
             raise ValueError("minimum_players cannot exceed maximum_players")
         for name in (

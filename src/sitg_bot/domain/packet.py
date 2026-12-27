@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 QUESTION_VALUES = (10, 20, 30, 40, 50)
 MAX_CUSTOM_GAME_THEMES = 128
+MAX_PACKET_QUESTIONS = 4096
+FLAT_PACKET_SCHEMA = "7o3x.packet.v1"
 LANGUAGE_TAG_RE = re.compile(r"^(?:und|[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*)$")
 SIMILAR_PACKET_QUESTION_FRACTION = 0.9
 
@@ -24,7 +26,7 @@ class Question:
     text: str
     answer: str
     commentary: str
-    value: int
+    value: int | None = None
     accepted_answers: tuple[str, ...] = ()
     rejected_answers: tuple[str, ...] = ()
     form: str = ""
@@ -113,19 +115,48 @@ class Packet:
     def __post_init__(self) -> None:
         if not self.themes:
             raise ValueError("A packet must contain at least one theme")
-        if self.year is not None and not 1000 <= self.year <= 9999:
-            raise ValueError("Packet year must contain four digits")
-        object.__setattr__(self, "language", normalize_language_tag(self.language))
-        if (
-            isinstance(self.testers, str)
-            or len(self.testers) > 512
-            or any(
-                not isinstance(name, str) or not name.strip() or len(name) > 300
-                for name in self.testers
-            )
-        ):
-            raise ValueError("Testers must be a list of non-empty names (maximum 512)")
-        object.__setattr__(self, "testers", tuple(" ".join(n.split()) for n in self.testers))
+        _normalize_packet_metadata(self)
+
+
+@dataclass(frozen=True, slots=True)
+class FlatPacket:
+    """Ordered, unvalued questions; no implicit theme or inherited theme authors."""
+
+    name: str
+    questions: tuple[Question, ...]
+    year: int | None = None
+    lead_author: str = ""
+    language: str = "und"
+    testers: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("Packet name must not be empty")
+        if not 1 <= len(self.questions) <= MAX_PACKET_QUESTIONS:
+            raise ValueError(f"A packet must contain 1–{MAX_PACKET_QUESTIONS} questions")
+        object.__setattr__(self, "questions", tuple(self.questions))
+        for question in self.questions:
+            if question.value is not None:
+                raise ValueError("Flat questions must not have a value")
+            if not question.text.strip() or not question.answer.strip():
+                raise ValueError("Question text and answer must not be empty")
+        _normalize_packet_metadata(self)
+
+
+def _normalize_packet_metadata(packet: Packet | FlatPacket) -> None:
+    if packet.year is not None and not 1000 <= packet.year <= 9999:
+        raise ValueError("Packet year must contain four digits")
+    object.__setattr__(packet, "language", normalize_language_tag(packet.language))
+    if (
+        isinstance(packet.testers, str)
+        or len(packet.testers) > 512
+        or any(
+            not isinstance(name, str) or not name.strip() or len(name) > 300
+            for name in packet.testers
+        )
+    ):
+        raise ValueError("Testers must be a list of non-empty names (maximum 512)")
+    object.__setattr__(packet, "testers", tuple(" ".join(n.split()) for n in packet.testers))
 
 
 def question_content_fingerprint(text: str, answer: str) -> str:
@@ -133,12 +164,18 @@ def question_content_fingerprint(text: str, answer: str) -> str:
     return f"{' '.join(text.casefold().split())}\n{' '.join(answer.casefold().split())}"
 
 
-def packet_question_fingerprints(packet: Packet) -> frozenset[str]:
+def packet_question_fingerprints(packet: Packet | FlatPacket) -> frozenset[str]:
     """Distinct question fingerprints, deliberately ignoring packet and author metadata."""
+    questions = packet_questions(packet)
     return frozenset(
-        question_content_fingerprint(question.text, question.answer)
-        for theme in packet.themes
-        for question in theme.questions
+        question_content_fingerprint(question.text, question.answer) for question in questions
+    )
+
+
+def packet_questions(packet: Packet | FlatPacket) -> tuple[Question, ...]:
+    """All questions in their content order, without inventing optional containers."""
+    return packet.questions if isinstance(packet, FlatPacket) else tuple(
+        question for theme in packet.themes for question in theme.questions
     )
 
 

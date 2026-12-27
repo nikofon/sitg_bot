@@ -22,11 +22,12 @@ from sitg_bot.application.contracts import (
     LobbyPacketOperation,
     NotificationReadOperation,
     PacketDraftTelegramBindOperation,
+    TournamentCreationOptionsOperation,
 )
 from sitg_bot.application.gateway import ACTION_POLICIES, ApplicationGateway
 from sitg_bot.bot.i18n import LocalizationService
-from sitg_bot.domain.game_rulesets import DEFAULT_RULESETS
 from sitg_bot.domain.game_settings import GameSettings
+from sitg_bot.registries import DEFAULT_RULESETS
 from sitg_bot.services.admin_auth import PlatformAdminAuthenticationService
 from sitg_bot.services.concurrency import StaleWriteError
 from sitg_bot.services.matchmaking import (
@@ -319,6 +320,31 @@ async def test_lobby_payload_skips_hidden_suggestions_but_keeps_selected_packets
     else:
         gateway.matchmaking.suggest_packets.assert_not_awaited()
         assert gateway._json_value(payload)["packet_suggestions"] == []
+
+
+def test_tournament_creation_options_is_an_authenticated_read() -> None:
+    operation = TournamentCreationOptionsOperation(
+        action=ActionCode.TOURNAMENT_CREATION_OPTIONS
+    )
+    assert operation.action == ActionCode.TOURNAMENT_CREATION_OPTIONS
+    policy = ACTION_POLICIES[ActionCode.TOURNAMENT_CREATION_OPTIONS]
+    assert policy.authentication_required
+    assert not policy.mutation
+    assert not policy.idempotency_required
+
+
+async def test_creation_options_dispatch_returns_server_type_ruleset_choices() -> None:
+    gateway = object.__new__(ApplicationGateway)
+    gateway._require_active_principal = AsyncMock(return_value=UUID(int=2))
+    gateway._reject_banned_player = AsyncMock()
+    options = ({"key": "ladder", "name": "Ladder", "rulesets": ("si", "7o3x")},)
+    gateway.tournaments = SimpleNamespace(creation_options=AsyncMock(return_value=options))
+    request = _request({"action": ActionCode.TOURNAMENT_CREATION_OPTIONS})
+
+    result = await gateway._dispatch(ApplicationPrincipal(telegram_user_id=42), request)
+
+    gateway.tournaments.creation_options.assert_awaited_once_with()
+    assert result == {"types": options}
 
 
 def test_manager_tournament_settings_mutations_are_versioned_and_idempotent() -> None:

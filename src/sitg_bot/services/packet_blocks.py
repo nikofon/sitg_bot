@@ -8,13 +8,14 @@ from uuid import UUID
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sitg_bot.domain.game_rulesets import GameRulesetRegistry
+from sitg_bot.domain.packet import FLAT_PACKET_SCHEMA
+from sitg_bot.registries import DEFAULT_CONTENT_ADAPTERS, DEFAULT_RULESETS
 from sitg_bot.services.packet_catalogue import background_packet_batch, matches_packet
-from sitg_bot.services.ruleset_content import (
-    DEFAULT_CONTENT_ADAPTERS,
-    PacketSelection,
-)
+from sitg_bot.services.ruleset_content import PacketSelection, RulesetContentRegistry
 from sitg_bot.services.tournaments import TournamentService
 from sitg_bot.storage.authorship import packet_author_ids
+from sitg_bot.storage.content import flat_question_counts
 from sitg_bot.storage.database import Database
 from sitg_bot.storage.models import (
     AuthorRecord,
@@ -37,10 +38,16 @@ class PacketBlockService:
     library viewing keeps burning content normally.
     """
 
-    def __init__(self, database: Database) -> None:
+    def __init__(
+        self,
+        database: Database,
+        *,
+        rulesets: GameRulesetRegistry = DEFAULT_RULESETS,
+        content_adapters: RulesetContentRegistry = DEFAULT_CONTENT_ADAPTERS,
+    ) -> None:
         self.database = database
-        self.tournaments = TournamentService(database)
-        self.content_adapters = DEFAULT_CONTENT_ADAPTERS
+        self.tournaments = TournamentService(database, rulesets=rulesets)
+        self.content_adapters = content_adapters
 
     async def list_tournament_packets(
         self, player_id: UUID, tournament_id: UUID, *, include_items: bool = True,
@@ -132,6 +139,11 @@ class PacketBlockService:
                 [player_id],
             )
             fresh_by_version = Counter(unit.packet_version_id for unit in available)
+            question_counts = await flat_question_counts(
+                session,
+                [version.id for _, version, _ in candidates
+                 if version.content_schema == FLAT_PACKET_SCHEMA],
+            )
             for assignment, version, authors in candidates:
                 total = await adapter.play_unit_count(session, version.id)
                 items.append(
@@ -156,6 +168,13 @@ class PacketBlockService:
                         ),
                         "total_play_unit_count": total,
                         "fresh_play_unit_count": fresh_by_version[version.id],
+                        "content_schema": version.content_schema,
+                        "question_count": question_counts.get(version.id),
+                        "whole_packet_fresh": (
+                            fresh_by_version[version.id] == 1 and total == 1
+                            if version.content_schema == FLAT_PACKET_SCHEMA
+                            else None
+                        ),
                         "playable": await self.tournaments.has_assignment_access(
                             session, assignment, player_id, "playable"
                         ),

@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sitg_bot.domain.game_deadlines import INITIAL_PLAYER_JOIN_TIMEOUT
 from sitg_bot.domain.game_rulesets import (
-    DEFAULT_RULESETS,
     GameRuleset,
     GameRulesetRegistry,
     PlayUnit,
@@ -22,23 +21,23 @@ from sitg_bot.domain.game_rulesets import (
     ValidationViolation,
 )
 from sitg_bot.domain.game_settings import MAX_THEME_COUNT
+from sitg_bot.domain.packet import FLAT_PACKET_SCHEMA
 from sitg_bot.domain.rating import DEFAULT_CONFIDENCE_MODEL_KEY, confidence_model
+from sitg_bot.registries import DEFAULT_CONTENT_ADAPTERS, DEFAULT_RULESETS
+from sitg_bot.services.author_exposure import lock_author_exposure
 from sitg_bot.services.classic import ClassicService, is_chair
 from sitg_bot.services.concurrency import StaleWriteError
 from sitg_bot.services.packet_catalogue import background_packet_batch, matches_packet
 from sitg_bot.services.persistent_game import GameSnapshot, ParticipantInput, PersistentGameService
 from sitg_bot.services.reliable_delivery import TransactionalOutbox
-from sitg_bot.services.ruleset_content import (
-    DEFAULT_CONTENT_ADAPTERS,
-    PacketSelection,
-    RulesetContentRegistry,
-)
+from sitg_bot.services.ruleset_content import PacketSelection, RulesetContentRegistry
 from sitg_bot.services.tournaments import (
     PACKETS_PER_LOBBY_POLICY,
     TournamentContext,
     TournamentService,
 )
 from sitg_bot.storage.authorship import packet_author_ids, packet_author_rows
+from sitg_bot.storage.content import flat_question_counts
 from sitg_bot.storage.database import Database
 from sitg_bot.storage.models import (
     AuthorRecord,
@@ -47,7 +46,6 @@ from sitg_bot.storage.models import (
     GameParticipantRecord,
     GameRecord,
     GameRulesetVersionRecord,
-    GameThemeRecord,
     LogicalPacketRecord,
     PacketVersionRecord,
     PlayerBlacklistRecord,
@@ -58,7 +56,6 @@ from sitg_bot.storage.models import (
     PregameLobbyMemberRecord,
     PregameLobbyPacketRecord,
     PregameLobbyRecord,
-    QuestionRoundRecord,
     RulesetRatingRecord,
     TournamentManagerRecord,
     TournamentMembershipRecord,
@@ -118,6 +115,17 @@ class PacketSuggestion:
     authors: tuple[str, ...] = ()
     playable_for_all: bool = False
     blocked: bool = False
+    # Content identity and real question counts. A flat play unit is the entire
+    # packet, so its 0/1 unit counts must never be presented as question counts.
+    content_schema: str | None = None
+    question_count: int | None = None
+
+    @property
+    def whole_packet_fresh(self) -> bool | None:
+        """Flat whole-packet freshness; None for rulesets with partial units."""
+        if self.content_schema != FLAT_PACKET_SCHEMA:
+            return None
+        return self.fresh_play_unit_count == 1 and self.total_play_unit_count == 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -693,13 +701,19 @@ class InvitationMatchmakingService:
             )
             .order_by(PregameLobbyMemberRecord.join_order)
         )).mappings().all()
-        packet_names = await session.scalars(
-            select(PacketVersionRecord.name)
+        packet_rows = (await session.execute(
+            select(PacketVersionRecord.name, PacketVersionRecord.id,
+                   PacketVersionRecord.content_schema)
             .join(PregameLobbyPacketRecord,
                   PregameLobbyPacketRecord.packet_version_id == PacketVersionRecord.id)
             .where(PregameLobbyPacketRecord.lobby_id == lobby.id)
             .order_by(PregameLobbyPacketRecord.selection_order)
-        )
+        )).all()
+        # Real question counts for flat packets; a flat play unit is the whole
+        # packet, so the summary must not present the 0/1 unit counters.
+        flat_counts = await flat_question_counts(session, [
+            row.id for row in packet_rows if row.content_schema == FLAT_PACKET_SCHEMA
+        ])
         return {
             "tournament_name": tournament_name,
             "supports_random_packet": type_key != "classic",
@@ -709,7 +723,14 @@ class InvitationMatchmakingService:
             "max_players": lobby.max_players,
             "settings": dict(lobby.settings),
             "members": [dict(row) for row in rows],
-            "selected_packets": [{"name": name} for name in packet_names],
+            "selected_packets": [
+                {
+                    "name": row.name,
+                    "content_schema": row.content_schema,
+                    "question_count": flat_counts.get(row.id),
+                }
+                for row in packet_rows
+            ],
         }
 
     @staticmethod
@@ -1904,7 +1925,8 @@ class InvitationMatchmakingService:
             for candidate, version, authors in candidates:
                 available = available_by_version[version.id]
                 total = await self._packet_play_unit_count(session, version.id, context)
-                raw_settings = dict(lobby.settings)
+                raw_settings = {key: value for key, value in lobby.settings.items()
+                                if key != "is_private"}
                 if raw_settings.get("theme_count") == MAX_THEME_COUNT:
                     raw_settings["theme_count"] = max(1, total)
                 settings = ruleset.parameters(raw_settings)
@@ -1986,6 +2008,7 @@ class InvitationMatchmakingService:
         self, lobby_id: UUID, telegram_user_id: int, *, expected_version: int | None = None
     ) -> LobbyStartResult:
         async with self.database.transaction() as session:
+            await lock_author_exposure(session)
             lobby = await self._locked_lobby(session, lobby_id)
             self._require_version(lobby, expected_version)
             await self._require_open(session, lobby)
@@ -2116,6 +2139,8 @@ class InvitationMatchmakingService:
                                 packet_version_id=play_unit.packet_version_id,
                                 claim_namespace=claim.namespace,
                                 claim_id=claim.identity,
+                                state="burnt" if ruleset.key == "7o3x" else "reserved",
+                                burnt_at=now if ruleset.key == "7o3x" else None,
                             )
                         )
                 member.active = False
@@ -2132,7 +2157,7 @@ class InvitationMatchmakingService:
                     observer.player_id
                 ]:
                     live_claim = await session.scalar(
-                        select(PlayerExposureClaimRecord.id).where(
+                        select(PlayerExposureClaimRecord).where(
                             PlayerExposureClaimRecord.player_id == observer.player_id,
                             PlayerExposureClaimRecord.claim_namespace == namespace,
                             PlayerExposureClaimRecord.claim_id == claim_id,
@@ -2147,28 +2172,15 @@ class InvitationMatchmakingService:
                                 packet_version_id=packet_version_id,
                                 claim_namespace=namespace,
                                 claim_id=claim_id,
+                                state="burnt" if ruleset.key == "7o3x" else "reserved",
+                                burnt_at=now if ruleset.key == "7o3x" else None,
                             )
                         )
+                    elif ruleset.key == "7o3x" and live_claim.state == "reserved":
+                        live_claim.state = "burnt"
+                        live_claim.burnt_at = now
                 observer.active = False
-            sequence = 0
-            for game_theme_position, play_unit in enumerate(plan.play_units, 1):
-                session.add(
-                    GameThemeRecord(
-                        game_id=game.id,
-                        theme_revision_id=play_unit.revision_id,
-                        source_packet_version_id=play_unit.packet_version_id,
-                        position=game_theme_position,
-                    )
-                )
-                for question_revision_id in play_unit.question_revision_ids:
-                    sequence += 1
-                    session.add(
-                        QuestionRoundRecord(
-                            game_id=game.id,
-                            question_revision_id=question_revision_id,
-                            sequence=sequence,
-                        )
-                    )
+            await PersistentGameService._materialize_plan(session, game, plan)
             await PersistentGameService._event(
                 session,
                 game.id,
@@ -2276,6 +2288,9 @@ class InvitationMatchmakingService:
                                 "fresh_play_unit_count": packet.fresh_play_unit_count,
                                 "total_play_unit_count": packet.total_play_unit_count,
                                 "playable_for_all": packet.playable_for_all,
+                                "content_schema": packet.content_schema,
+                                "question_count": packet.question_count,
+                                "whole_packet_fresh": packet.whole_packet_fresh,
                             }
                             for packet in snapshot.selected_packets
                         ],
@@ -2551,6 +2566,9 @@ class InvitationMatchmakingService:
                     ):
                         playable_for_all = False
                         break
+        question_count = None
+        if version.content_schema == FLAT_PACKET_SCHEMA:
+            question_count = (await flat_question_counts(session, [version.id])).get(version.id)
         return PacketSuggestion(
             packet_id=selection.packet_id,
             packet_version_id=version.id,
@@ -2566,6 +2584,8 @@ class InvitationMatchmakingService:
             ),
             authors=tuple(author.display_name for author in authors),
             playable_for_all=playable_for_all,
+            content_schema=version.content_schema,
+            question_count=question_count,
         )
 
     async def _lobby_parameters(
@@ -2577,7 +2597,7 @@ class InvitationMatchmakingService:
         ruleset: GameRuleset,
     ) -> RulesetParameters:
         """Build ruleset parameters, resolving the maximum-themes sentinel."""
-        raw = dict(lobby.settings)
+        raw = {key: value for key, value in lobby.settings.items() if key != "is_private"}
         if raw.get("theme_count") == MAX_THEME_COUNT:
             total = sum([
                 await self._packet_play_unit_count(session, item.packet_version_id, context)

@@ -32,6 +32,9 @@ def game_action_reason(view: dict, command: str) -> str:
     if command in {"buzz", "answer"}:
         if view.get("phase") != "question" or not question:
             return "no_question"
+        # Competitive terminal outcomes restrict buzzing only before Bananza.
+        if not view.get("bananza") and player.get("outcome") in {"won", "lost"}:
+            return "outcome_won" if player["outcome"] == "won" else "outcome_lost"
         buzzer = question.get("accepted_buzzer_id")
         if command == "answer":
             return "not_your_answer"

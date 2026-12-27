@@ -106,7 +106,12 @@ narrow valid values or combinations. Tournament-policy versions store effective 
 the fields lobby creators may override. The raw `theme_count` value may be the `max`
 sentinel, meaning every theme of the selected packets; the lobby resolves it to a concrete
 count for validation, snapshots, and assignment plans while preserving the sentinel in
-stored settings. Any effective parameter, packet, membership,
+stored settings. The sentinel is SI-only: lobby setting updates for other rulesets go
+through the same strict ruleset parameter parsing, so SI-only fields such as
+`theme_count`, `question_values`, or `minus_multiplier` are rejected server-side for a
+flat 7o3x lobby even when a stored mutability grant names them. Flat lobbies expose the
+`SevenOThreeXSettings` fields only (win/loss targets plus applicable shared player-limit,
+pause, token, buzz/answer, and between-question timings). Any effective parameter, packet, membership,
 entitlement, or policy change clears readiness. Assigned games retain their captured policy,
 parameters, and plan.
 
@@ -151,14 +156,28 @@ or a bold fresh-theme warning; No deletes it without changing the lobby.
 
 Authoritative start repeats validation under locks, asks the ruleset to prepare a plan,
 reserves all claims for all participants, persists the game and its packet provenance,
-asks the game host to materialize ruleset execution state, closes lobby memberships, and
-marks the lobby started in one transaction. The stored plan and seed make selection
+uses the same host materializer as direct assignment to pin ordered round provenance,
+closes lobby memberships, and marks the lobby started in one transaction. SI additionally
+stores selected game themes. Ladder-only 7o3x stores every question of exactly one
+whole packet without themes/values and burns all planned question claims for participants
+and consenting observers in this transaction. Rollback burns nothing; cancellation or failed
+joins after a successful assignment do not release burns. SI disclosure/release is unchanged. The stored plan and seed make selection
 auditable. Recovery executes the stored plan through the game host; it does not reconstruct
 selection from mutable packet state.
 
 Assigned players explicitly join the created game before its countdown begins. Console
 clients receive its ID and join prompt; Telegram replaces the Join button with a
 confirmation and joined/total count while waiting for the remaining players.
+
+## Packet card content metadata
+
+Lobby packet suggestions/cards, ongoing-lobby cards, and the tournament packet listing
+(`tournaments.packets.list.v1`) carry the generic `total_play_unit_count` /
+`fresh_play_unit_count` pair plus content identity metadata: `content_schema` and, for flat
+`7o3x.packet.v1` versions, the real ordered `question_count` and a `whole_packet_fresh`
+boolean. A flat play unit is the entire packet, so its unit counts are always 1/0 and must
+never be presented as question counts; presentation uses `question_count` and
+`whole_packet_fresh` for flat cards and keeps theme counters for SI cards.
 
 ## Current SI adapter
 

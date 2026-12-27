@@ -7,7 +7,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import EditMessageText
 from aiogram.types import ReplyKeyboardMarkup
 
-from sitg_bot.bot.handlers.lobby import lobby_info_text
+from sitg_bot.bot.handlers.lobby import automatic_packet_selection, lobby_info_text
 from sitg_bot.bot.i18n import LocalizationService
 from sitg_bot.bot.lobby_delivery import (
     LobbyDelivery,
@@ -17,6 +17,7 @@ from sitg_bot.bot.lobby_delivery import (
     packet_draft_status_delivery_handler,
 )
 from sitg_bot.bot.presenters.models import ReplyKeyboardModel
+from sitg_bot.domain.packet import FLAT_PACKET_SCHEMA
 
 
 @pytest.mark.parametrize("locale", ["en", "ru"])
@@ -604,3 +605,68 @@ async def test_join_notice_to_other_members_keeps_no_reply_keyboard() -> None:
         }
     )
     assert bot.send_message.await_args.kwargs["reply_markup"] is None
+
+
+def test_lobby_summary_flat_packet_shows_question_count() -> None:
+    flat = {
+        "tournament_name": "Cup", "members": [],
+        "selected_packets": [{
+            "name": "Flat P", "content_schema": FLAT_PACKET_SCHEMA, "question_count": 5,
+        }],
+    }
+    text = lobby_info_text(flat, LocalizationService(), "en")
+    assert "Flat P" in text and "5 questions" in text
+
+    si = {
+        "tournament_name": "Cup", "members": [],
+        "selected_packets": [{"name": "SI P"}],
+    }
+    si_text = lobby_info_text(si, LocalizationService(), "en")
+    assert "SI P" in si_text and "questions" not in si_text
+
+
+def test_automatic_packet_selection_picks_one_whole_fresh_flat_packet() -> None:
+    lobby = {
+        "settings": {"correct_target": 7, "incorrect_target": 3},
+        "packet_suggestions": [
+            {"packet_id": "played", "name": "Played", "playable_for_all": True,
+             "content_schema": FLAT_PACKET_SCHEMA,
+             "fresh_play_unit_count": 0, "total_play_unit_count": 1},
+            {"packet_id": "fresh", "name": "Fresh", "playable_for_all": True,
+             "content_schema": FLAT_PACKET_SCHEMA,
+             "fresh_play_unit_count": 1, "total_play_unit_count": 1},
+            {"packet_id": "blocked", "name": "Blocked", "playable_for_all": False,
+             "content_schema": FLAT_PACKET_SCHEMA,
+             "fresh_play_unit_count": 1, "total_play_unit_count": 1},
+        ],
+    }
+    chosen = automatic_packet_selection(lobby)
+    # Exactly one whole-packet-fresh, playable candidate; never sums unit counts.
+    assert [packet["packet_id"] for packet in chosen] == ["fresh"]
+
+
+def test_automatic_packet_selection_flat_requires_a_whole_fresh_packet() -> None:
+    lobby = {
+        "settings": {"correct_target": 7},
+        "packet_suggestions": [{
+            "packet_id": "played", "name": "Played", "playable_for_all": True,
+            "content_schema": FLAT_PACKET_SCHEMA,
+            "fresh_play_unit_count": 0, "total_play_unit_count": 1,
+        }],
+    }
+    assert automatic_packet_selection(lobby) == []
+
+
+def test_automatic_packet_selection_si_still_sums_fresh_themes() -> None:
+    lobby = {
+        "settings": {"theme_count": 8},
+        "packet_suggestions": [
+            {"packet_id": "a", "name": "A", "playable_for_all": True,
+             "fresh_play_unit_count": 5, "total_play_unit_count": 6},
+            {"packet_id": "b", "name": "B", "playable_for_all": True,
+             "fresh_play_unit_count": 4, "total_play_unit_count": 6},
+        ],
+    }
+    chosen = automatic_packet_selection(lobby)
+    # Least-fresh-first until the theme count requirement (8) is met: b(4)+a(5).
+    assert [packet["packet_id"] for packet in chosen] == ["b", "a"]

@@ -12,7 +12,14 @@ from zipfile import BadZipFile, ZipFile
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
-from sitg_bot.domain.packet import Packet, Question, Theme
+from sitg_bot.domain.packet import (
+    FLAT_PACKET_SCHEMA,
+    MAX_PACKET_QUESTIONS,
+    FlatPacket,
+    Packet,
+    Question,
+    Theme,
+)
 
 WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 NS = {"w": WORD_NAMESPACE}
@@ -33,7 +40,6 @@ INLINE_FIELD_RE = re.compile(
 )
 MAX_DOCUMENT_XML_BYTES = 8 * 1024 * 1024
 MAX_PACKET_THEMES = 256
-MAX_PACKET_QUESTIONS = 4096
 MAX_DOCUMENT_PACKETS = 128
 MAX_PDF_PAGES = 512
 SECTION_RE = re.compile(
@@ -156,10 +162,14 @@ def _section_name(text: str) -> str:
     return text
 
 
-def packets_from_document_bytes(source: bytes, source_filename: str) -> tuple[Packet, ...]:
+def packets_from_document_bytes(
+    source: bytes, source_filename: str, *, ruleset_key: str | None = None,
+) -> tuple[Packet | FlatPacket, ...]:
     """Parse one upload into packets, preserving document order."""
     path = Path(source_filename)
     extension = path.suffix.casefold()
+    if ruleset_key == "7o3x" and extension != ".json":
+        raise ValueError("7o3x accepts JSON only; use schema 7o3x.packet.v1 with ordered questions")
     if extension == ".json":
         data = json.loads(source.decode("utf-8-sig"))
         entries = data if isinstance(data, list) else [data]
@@ -167,7 +177,8 @@ def packets_from_document_bytes(source: bytes, source_filename: str) -> tuple[Pa
             raise ValueError(f"A document must contain 1–{MAX_DOCUMENT_PACKETS} packets")
         if not all(isinstance(entry, dict) for entry in entries):
             raise ValueError("Packet JSON must be an object or an array of packet objects")
-        return tuple(packet_from_data(entry) for entry in entries)
+        parser = flat_packet_from_data if ruleset_key == "7o3x" else content_packet_from_data
+        return tuple(parser(entry) for entry in entries)
     if extension == ".docx":
         lines = _document_lines(io.BytesIO(source))
     elif extension == ".pdf":
@@ -343,36 +354,117 @@ def _packet_from_lines(lines: list[Line], packet_name: str) -> Packet:
     return packet_from_data(asdict(Packet(packet_name, tuple(themes), testers=tuple(testers))))
 
 
-def packet_to_json(packet: Packet, *, indent: int | None = 2) -> str:
-    return json.dumps(asdict(packet), ensure_ascii=False, indent=indent)
+def packet_data(packet: Packet | FlatPacket) -> dict[str, Any]:
+    """Editable/stored content, keeping legacy SI JSON unchanged."""
+    data = asdict(packet)
+    if isinstance(packet, FlatPacket):
+        data["schema"] = FLAT_PACKET_SCHEMA
+        for question in data["questions"]:
+            del question["value"]
+    return data
+
+
+def packet_to_json(packet: Packet | FlatPacket, *, indent: int | None = 2) -> str:
+    return json.dumps(packet_data(packet), ensure_ascii=False, indent=indent)
+
+
+def content_packet_from_data(data: Mapping[str, Any]) -> Packet | FlatPacket:
+    """Dispatch explicit content schemas; missing schema is legacy SI only."""
+    if not isinstance(data, Mapping):
+        raise ValueError("Packet JSON must be an object")
+    if data.get("schema") == FLAT_PACKET_SCHEMA:
+        return flat_packet_from_data(data)
+    if data.get("schema") not in (None, "si.packet.v1"):
+        raise ValueError("Unsupported packet content schema")
+    return packet_from_data(data)
+
+
+def _string(value: object, field: str, *, default: str | None = None) -> str:
+    if value is None and default is not None:
+        return default
+    if not isinstance(value, str):
+        raise TypeError(f"{field} must be a string")
+    return value
+
+
+def _sequence(value: object, field: str) -> list[Any] | tuple[Any, ...]:
+    if not isinstance(value, (list, tuple)):
+        raise TypeError(f"{field} must be an array")
+    return value
+
+
+def _authors(raw: Mapping[str, Any]) -> tuple[str, ...]:
+    if "authors" in raw:
+        names = _sequence(raw["authors"], "authors")
+        if any(not isinstance(name, str) or not name.strip() for name in names):
+            raise TypeError("authors entries must be non-empty strings")
+        return tuple(names)
+    name = _string(raw.get("author", ""), "author")
+    return (name,) if name.strip() else ()
+
+
+def _question_from_data(raw: Mapping[str, Any], *, valued: bool) -> Question:
+    accepted = _sequence(raw.get("accepted_answers", ()), "accepted_answers")
+    if not all(isinstance(answer, str) for answer in accepted):
+        raise TypeError("accepted_answers entries must be strings")
+    rejected = _sequence(raw.get("rejected_answers", ()), "rejected_answers")
+    if not all(isinstance(answer, str) for answer in rejected):
+        raise TypeError("rejected_answers entries must be strings")
+    if valued:
+        value = raw["value"]
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError("question value must be an integer")
+    else:
+        if "value" in raw:
+            raise ValueError("Flat questions must not have a value")
+        value = None
+    return Question(
+        text=_string(raw["text"], "question text"),
+        answer=_string(raw["answer"], "question answer"),
+        commentary=_string(raw.get("commentary", ""), "question commentary"),
+        value=value,
+        accepted_answers=tuple(accepted),
+        rejected_answers=tuple(rejected),
+        form=_string(raw.get("form", ""), "question form"),
+        source=_string(raw.get("source", ""), "question source"),
+        authors=_authors(raw),
+    )
+
+
+def flat_packet_from_data(data: Mapping[str, Any]) -> FlatPacket:
+    """Parse the unvalued, ordered 7o3x JSON contract."""
+    try:
+        if not isinstance(data, Mapping):
+            raise TypeError("Packet JSON must be one object")
+        if data.get("schema") != FLAT_PACKET_SCHEMA:
+            raise ValueError(f"schema must be {FLAT_PACKET_SCHEMA}")
+        if "themes" in data:
+            raise ValueError("Flat packets must not have themes")
+        raw_questions = _sequence(data["questions"], "questions")
+        if not 1 <= len(raw_questions) <= MAX_PACKET_QUESTIONS:
+            raise ValueError(f"A packet must contain 1–{MAX_PACKET_QUESTIONS} questions")
+        if any(not isinstance(raw, Mapping) for raw in raw_questions):
+            raise TypeError("questions entries must be objects")
+        year = data.get("year")
+        if year is not None and (isinstance(year, bool) or not isinstance(year, int)):
+            raise TypeError("year must be an integer")
+        return FlatPacket(
+            name=_string(data["name"], "packet name"),
+            questions=tuple(_question_from_data(raw, valued=False) for raw in raw_questions),
+            year=year,
+            lead_author=_string(data.get("lead_author"), "lead_author", default=""),
+            language=_string(data.get("language"), "language", default="und"),
+            testers=tuple(_sequence(data.get("testers", []), "testers")),
+        )
+    except (KeyError, TypeError, ValueError, RecursionError) as error:
+        raise ValueError(f"Packet data is invalid: {error}") from error
 
 
 def packet_from_data(data: Mapping[str, Any]) -> Packet:
-    """Build and validate a packet from its JSON-compatible representation."""
-    def string(value: object, field: str, *, default: str | None = None) -> str:
-        if value is None and default is not None:
-            return default
-        if not isinstance(value, str):
-            raise TypeError(f"{field} must be a string")
-        return value
-
-    def sequence(value: object, field: str) -> list[Any] | tuple[Any, ...]:
-        if not isinstance(value, (list, tuple)):
-            raise TypeError(f"{field} must be an array")
-        return value
-
-    def authors(raw: Mapping[str, Any]) -> tuple[str, ...]:
-        if "authors" in raw:
-            names = sequence(raw["authors"], "authors")
-            if any(not isinstance(name, str) or not name.strip() for name in names):
-                raise TypeError("authors entries must be non-empty strings")
-            return tuple(names)
-        name = string(raw.get("author", ""), "author")
-        return (name,) if name.strip() else ()
-
+    """Build and validate an SI packet; legacy JSON keeps its original shape."""
     try:
         themes: list[Theme] = []
-        raw_themes = sequence(data["themes"], "themes")
+        raw_themes = _sequence(data["themes"], "themes")
         if not raw_themes:
             raise ZeroThemesError("A packet must contain at least one theme")
         if len(raw_themes) > MAX_PACKET_THEMES:
@@ -382,7 +474,7 @@ def packet_from_data(data: Mapping[str, Any]) -> Packet:
             if not isinstance(raw_theme, Mapping):
                 raise TypeError(f"theme {theme_index} must be an object")
             questions: list[Question] = []
-            raw_questions = sequence(
+            raw_questions = _sequence(
                 raw_theme["questions"], f"theme {theme_index} questions"
             )
             question_count += len(raw_questions)
@@ -395,53 +487,22 @@ def packet_from_data(data: Mapping[str, Any]) -> Packet:
                     raise TypeError(
                         f"theme {theme_index} question {question_index} must be an object"
                     )
-                accepted = sequence(
-                    raw_question.get("accepted_answers", ()),
-                    f"theme {theme_index} question {question_index} accepted_answers",
-                )
-                if not all(isinstance(answer, str) for answer in accepted):
-                    raise TypeError("accepted_answers entries must be strings")
-                rejected = sequence(
-                    raw_question.get("rejected_answers", ()),
-                    f"theme {theme_index} question {question_index} rejected_answers",
-                )
-                if not all(isinstance(answer, str) for answer in rejected):
-                    raise TypeError("rejected_answers entries must be strings")
-                value = raw_question["value"]
-                if isinstance(value, bool) or not isinstance(value, int):
-                    raise TypeError(
-                        f"theme {theme_index} question {question_index} value must be an integer"
-                    )
-                questions.append(
-                    Question(
-                        text=string(raw_question["text"], "question text"),
-                        answer=string(raw_question["answer"], "question answer"),
-                        commentary=string(
-                            raw_question.get("commentary", ""), "question commentary"
-                        ),
-                        value=value,
-                        accepted_answers=tuple(accepted),
-                        rejected_answers=tuple(rejected),
-                        form=string(raw_question.get("form", ""), "question form"),
-                        source=string(raw_question.get("source", ""), "question source"),
-                        authors=authors(raw_question),
-                    )
-                )
+                questions.append(_question_from_data(raw_question, valued=True))
             themes.append(
                 Theme(
-                    name=string(raw_theme["name"], "theme name"),
-                    authors=authors(raw_theme),
-                    commentary=string(raw_theme.get("commentary", ""), "theme commentary"),
+                    name=_string(raw_theme["name"], "theme name"),
+                    authors=_authors(raw_theme),
+                    commentary=_string(raw_theme.get("commentary", ""), "theme commentary"),
                     questions=tuple(questions),
                 )
             )
         return Packet(
-            name=string(data["name"], "packet name"),
+            name=_string(data["name"], "packet name"),
             themes=tuple(themes),
             year=(int(data["year"]) if data.get("year") not in (None, "") else None),
-            lead_author=string(data.get("lead_author"), "lead_author", default=""),
-            language=string(data.get("language"), "language", default="und"),
-            testers=tuple(sequence(data.get("testers", []), "testers")),
+            lead_author=_string(data.get("lead_author"), "lead_author", default=""),
+            language=_string(data.get("language"), "language", default="und"),
+            testers=tuple(_sequence(data.get("testers", []), "testers")),
         )
     except ZeroThemesError:
         raise
@@ -449,14 +510,14 @@ def packet_from_data(data: Mapping[str, Any]) -> Packet:
         raise ValueError(f"Packet data is invalid: {error}") from error
 
 
-def packet_from_json(path: str | Path) -> Packet:
+def packet_from_json(path: str | Path) -> Packet | FlatPacket:
     """Load a packet from its JSON representation."""
     path = Path(path)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise TypeError("the document root must be an object")
-        return packet_from_data(data)
+        return content_packet_from_data(data)
     except (json.JSONDecodeError, OSError, TypeError, ValueError) as error:
         raise ValueError(f"{path} does not contain a valid packet: {error}") from error
 
@@ -467,7 +528,7 @@ def main() -> None:
     parser.add_argument("output", type=Path, nargs="?", help="output path (stdout by default)")
     args = parser.parse_args()
     packets = packets_from_document_bytes(args.input.read_bytes(), args.input.name)
-    data = asdict(packets[0]) if len(packets) == 1 else [asdict(packet) for packet in packets]
+    data = packet_data(packets[0]) if len(packets) == 1 else [packet_data(p) for p in packets]
     rendered = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     if args.output:
         args.output.write_text(rendered, encoding="utf-8")

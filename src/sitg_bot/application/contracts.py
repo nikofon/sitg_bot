@@ -50,6 +50,7 @@ class ActionCode(StrEnum):
     TOKEN_INVENTORY = "tournament_tokens.mine.v1"
     TOKEN_CLAIM = "tournament_tokens.claim.v1"
     TOURNAMENT_CREATE = "tournaments.create.v1"
+    TOURNAMENT_CREATION_OPTIONS = "tournaments.creation_options.v1"
     TOURNAMENT_LIST = "tournaments.list.v1"
     TOURNAMENT_INFO = "tournaments.info.v1"
     TOURNAMENT_PROFILE = "tournaments.profile.get.v1"
@@ -252,11 +253,14 @@ class NavigationTournamentSetOperation(ContractModel):
 
 class AuthorCatalogueOperation(ContractModel):
     action: Literal[ActionCode.AUTHOR_CATALOGUE]
+    # Optional registered descriptor key; statistics never mix rulesets.
+    ruleset_key: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class AuthorProfileOperation(ContractModel):
     action: Literal[ActionCode.AUTHOR_PROFILE]
     author_id: UUID
+    ruleset_key: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class AuthorsSearchOperation(ContractModel):
@@ -392,6 +396,10 @@ class TournamentCreateOperation(ContractModel):
     registration_ends_at: datetime | None = None
     starts_at: datetime | None = None
     planned_ends_at: datetime | None = None
+
+
+class TournamentCreationOptionsOperation(ContractModel):
+    action: Literal[ActionCode.TOURNAMENT_CREATION_OPTIONS]
 
 
 class TournamentListOperation(ContractModel):
@@ -1240,6 +1248,7 @@ GatewayOperation = Annotated[
     | TokenInventoryOperation
     | TokenClaimOperation
     | TournamentCreateOperation
+    | TournamentCreationOptionsOperation
     | TournamentListOperation
     | TournamentInfoOperation
     | TournamentProfileOperation

@@ -7,8 +7,9 @@ from uuid import UUID
 
 import pytest
 
-from sitg_bot.domain.game_rulesets import DEFAULT_RULESETS, PlayUnit
+from sitg_bot.domain.game_rulesets import PlayUnit
 from sitg_bot.domain.game_settings import GameSettings
+from sitg_bot.registries import DEFAULT_RULESETS
 from sitg_bot.services.matchmaking import InvitationMatchmakingService, LobbyReadinessError
 from sitg_bot.services.persistent_game import PersistentGameService
 from sitg_bot.services.tournaments import (
@@ -61,7 +62,7 @@ def _privacy_settings_service():
     )
     session = SimpleNamespace(
         get=AsyncMock(return_value=SimpleNamespace(player_mutable_parameters=["theme_count"])),
-        flush=AsyncMock(),
+        flush=AsyncMock(), execute=AsyncMock(),
     )
 
     @asynccontextmanager
@@ -589,6 +590,7 @@ def _packet_listing_service(*, type_key="ladder", theme_count=1):
     )
     versions = [SimpleNamespace(
         id=UUID(int=10 + index), name=name, lead_author_id=None, year=None, published_at=None,
+        content_schema="si.packet.v1",
     ) for index, name in enumerate(("Zulu", "Alpha", "Hidden"))]
     assignments = [SimpleNamespace(
         id=UUID(int=20 + index), adopted_version_id=version.id,

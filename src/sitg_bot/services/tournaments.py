@@ -16,14 +16,10 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sitg_bot.domain.appeals import AppealPolicy
-from sitg_bot.domain.game_rulesets import (
-    DEFAULT_RULESETS,
-    GameRuleset,
-    GameRulesetRegistry,
-    RulesetParameters,
-)
+from sitg_bot.domain.game_rulesets import GameRuleset, GameRulesetRegistry, RulesetParameters
 from sitg_bot.domain.game_settings import MAX_THEME_COUNT
 from sitg_bot.domain.packet import normalize_language_tag
+from sitg_bot.registries import DEFAULT_RULESETS
 from sitg_bot.services.author_exposure import (
     burn_author_content,
     lock_author_exposure,
@@ -104,6 +100,8 @@ def tournament_parameters(
     A ``max`` theme count is kept as the raw sentinel here; every caller that
     builds ruleset parameters substitutes the ruleset maximum for it.
     """
+    if ruleset_key == "7o3x" and type_key != "ladder":
+        raise ValueError("7o3x supports Ladder tournaments only")
     parameters = dict(parameters or {})
     mutable = frozenset(mutable)
     if type_key == "classic" and ruleset_key == "si":
@@ -170,9 +168,17 @@ def normalize_tournament_policies(
 def ruleset_default_settings(
     ruleset: GameRuleset, default_parameters: dict[str, object]
 ) -> tuple[RulesetParameters, dict[str, object]]:
-    """Validate raw defaults and keep the maximum-themes sentinel in the raw dict."""
+    """Validate raw defaults and keep the maximum-themes sentinel in the raw dict.
+
+    The sentinel exists only for rulesets that own ``theme_count``; for other
+    rulesets the key stays in the raw mapping so strict parameter parsing
+    rejects it instead of silently storing an SI-only field.
+    """
     raw = dict(default_parameters)
-    maximum_themes = raw.get("theme_count") == MAX_THEME_COUNT
+    maximum_themes = (
+        raw.get("theme_count") == MAX_THEME_COUNT
+        and "theme_count" in ruleset.parameter_names
+    )
     if maximum_themes:
         del raw["theme_count"]
     settings = ruleset.parameters(raw)
@@ -322,6 +328,9 @@ class TournamentManagerSettings:
     available_actions: tuple[str, ...]
     type_options: tuple[str, ...]
     ruleset_options: tuple[str, ...]
+    # Server-provided compatibility: ruleset keys selectable with each type key.
+    # Descriptors without a compatible_rulesets rule accept every active ruleset.
+    type_ruleset_options: tuple[dict[str, object], ...]
     policies: dict[str, object]
     default_parameters: dict[str, object]
     player_mutable_parameters: tuple[str, ...]
@@ -372,6 +381,7 @@ class ManagementPacket:
     packet_version_id: UUID | None = None
     default_access: dict[str, bool] | None = None
     library_viewing_rule: str = "after-play"
+    content_schema: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -896,6 +906,71 @@ class TournamentService:
             await self._require_manager(session, tournament_id, manager_id)
             return await self._manager_settings_snapshot(session, tournament_id, manager_id)
 
+    async def creation_options(self) -> tuple[dict[str, object], ...]:
+        """Active competition descriptors for creation/setup pickers.
+
+        Each entry carries the latest active type descriptor identity and the
+        active ruleset keys compatible with it, so surfaces render server-provided
+        choices instead of hardcoding modes; dormant rulesets stay unadvertised
+        until their descriptors are activated.
+        """
+        async with self.database.sessions() as session:
+            return await self._competition_options(session)
+
+    @staticmethod
+    async def _competition_options(session: AsyncSession) -> tuple[dict[str, object], ...]:
+        type_rows = (
+            await session.execute(
+                select(TournamentTypeVersionRecord)
+                .where(TournamentTypeVersionRecord.active.is_(True))
+                .order_by(
+                    TournamentTypeVersionRecord.key,
+                    TournamentTypeVersionRecord.version.desc(),
+                )
+            )
+        ).scalars()
+        latest: dict[str, TournamentTypeVersionRecord] = {}
+        for record in type_rows:
+            latest.setdefault(record.key, record)
+        ruleset_keys = tuple(
+            (
+                await session.execute(
+                    select(GameRulesetVersionRecord.key)
+                    .where(GameRulesetVersionRecord.active.is_(True))
+                    .distinct()
+                    .order_by(GameRulesetVersionRecord.key)
+                )
+            ).scalars()
+        )
+        options = []
+        for key in sorted(latest):
+            record = latest[key]
+            options.append({
+                "key": key,
+                "name": record.name,
+                "rulesets": TournamentService._compatible_ruleset_keys(
+                    record.rules, ruleset_keys,
+                ),
+            })
+        return tuple(options)
+
+    @staticmethod
+    def _compatible_ruleset_keys(
+        type_rules: dict[str, object], active_ruleset_keys: Sequence[str],
+    ) -> tuple[str, ...]:
+        """Active ruleset keys selectable with a type descriptor.
+
+        Reads the same ``compatible_rulesets`` rule the write paths enforce; an
+        absent/empty rule keeps every active ruleset. Dormant rulesets are not in
+        ``active_ruleset_keys`` until their descriptors are activated, so this
+        never advertises them on its own.
+        """
+        compatible = type_rules.get("compatible_rulesets")
+        if not compatible:
+            return tuple(active_ruleset_keys)
+        allowed = set(compatible)
+        return tuple(key for key in active_ruleset_keys if key in allowed)
+
     async def search_registered_authors(
         self, tournament_id: UUID, manager_id: UUID, *, query: str = "", limit: int = 20
     ) -> tuple[ManagerAuthorDescriptor, ...]:
@@ -971,7 +1046,9 @@ class TournamentService:
                 if draft is None or draft.creation_tournament_id != tournament_id:
                     raise LookupError("Packet draft not found")
                 context = await self.context(session, tournament_id)
-                await PacketAdminService(self.database)._require_draft_access(
+                await PacketAdminService(
+                    self.database, rulesets=self.rulesets,
+                )._require_draft_access(
                     session, context, draft, manager_id,
                 )
                 if draft.status not in {"awaiting_confirmation", "validation_failed"}:
@@ -2606,6 +2683,7 @@ class TournamentService:
                 )
             ).scalars()
         )
+        type_ruleset_options = await self._competition_options(session)
         author_records = tuple(
             (
                 await session.execute(
@@ -2667,6 +2745,7 @@ class TournamentService:
             available_actions=tuple(actions),
             type_options=type_options,
             ruleset_options=ruleset_options,
+            type_ruleset_options=type_ruleset_options,
             policies={
                 key: value
                 for key, value in policy.policies.items()
@@ -2790,6 +2869,7 @@ class TournamentService:
                         "playable": assignment.playable_by_members,
                         "readable": assignment.content_visible_by_members,
                     },
+                    content_schema=version.content_schema if version else None,
                 )
             )
 

@@ -165,6 +165,19 @@ The database registers two type descriptors:
   and unable to use hybrid matchmaking. Its prescribed games follow a group, Swiss, solo quiz,
   play-off, or double-elimination scheme. Invitation lobbies must match the prescribed roster.
 
+Game-ruleset compatibility is descriptor-driven: a type version's `compatible_rulesets`
+rule lists the ruleset keys it accepts, and creation, settings updates, and finalization
+recheck the pinned pair. The flat **7o3x** ruleset (one whole packet, a correct/
+incorrect counter pair, targets `correct_target=7` and `incorrect_target=3`) is
+Ladder-only: `tournament_parameters` rejects it for any other type even when a descriptor
+advertises compatibility, and 7o3x Classic is never creatable. Migration
+`0025_register_7o3x_descriptors` registers the active `7o3x` v1 descriptor and Ladder v2
+(`["si", "7o3x"]`); Classic v1 stays `["si"]`. A tournament pins its
+type/ruleset descriptor versions: same-key settings updates keep the pinned versions, a
+newer active descriptor version is selected only on an explicit key change while setup is
+unfinalized, and a descriptor version missing from the active registry fails loudly
+instead of silently reinterpreting stored parameters. Finalization locks both identities.
+
 ### Classic competition
 
 Settings provides optional first (groups, Swiss, solo quiz) and play-off stages. Explicitly
@@ -261,7 +274,18 @@ managers and players, including existing tournaments; unavailable themes block t
 instead of reducing its length. Ladder theme count remains configurable. Ladder defaults
 and lobby settings may also store the `max` sentinel: the lobby then resolves it to every
 theme of its selected packets before validation and assignment, and unresolved themes
-block the game like Classic.
+block the game like Classic. The sentinel exists only for rulesets that own
+`theme_count`; a 7o3x tournament never stores it.
+
+Ruleset parameter sets are strictly ruleset-owned in both directions. A 7o3x tournament
+exposes only `SevenOThreeXSettings` fields: the two win/loss targets plus the applicable
+shared player limits, pause, token, buzz/answer and between-question timing settings.
+SI-only fields (question values, minus multiplier, theme count, and the SI theme-flow
+message timings) are absent from its setting descriptors and are rejected server-side by
+strict parameter parsing even when a stored mutability grant or client names them;
+hiding a control is presentation, never validation. Every 7o3x game uses exactly one
+whole packet and every question of it — that is an invariant, not a configurable theme
+count or multi-packet policy.
 
 The manager and lobby settings screens group parameters into categories (number of
 players, theme count, question values, question appearance, message timings, and other

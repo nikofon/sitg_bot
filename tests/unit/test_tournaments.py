@@ -5,7 +5,7 @@ from uuid import UUID
 
 import pytest
 
-from sitg_bot.domain.game_rulesets import DEFAULT_RULESETS
+from sitg_bot.registries import DEFAULT_RULESETS
 from sitg_bot.services.tournaments import (
     TournamentListItem,
     TournamentService,
@@ -236,3 +236,23 @@ def test_tournament_listing_cursor_is_bound_to_filters() -> None:
         TournamentService._decode_listing_cursor(
             cursor, TournamentService._listing_signature(second)
         )
+
+
+def test_compatible_ruleset_keys_filters_by_descriptor_and_active_availability() -> None:
+    active = ("7o3x", "si")
+    # A descriptor rule keeps only the intersection with active descriptors.
+    assert TournamentService._compatible_ruleset_keys(
+        {"compatible_rulesets": ["si"]}, active,
+    ) == ("si",)
+    assert TournamentService._compatible_ruleset_keys(
+        {"compatible_rulesets": ["si", "7o3x"]}, active,
+    ) == ("7o3x", "si")
+    # An absent or empty rule keeps every active ruleset (in active order).
+    assert TournamentService._compatible_ruleset_keys({}, active) == ("7o3x", "si")
+    assert TournamentService._compatible_ruleset_keys(
+        {"compatible_rulesets": []}, active,
+    ) == ("7o3x", "si")
+    # A dormant ruleset absent from the active list is never advertised.
+    assert TournamentService._compatible_ruleset_keys(
+        {"compatible_rulesets": ["si", "7o3x"]}, ("si",),
+    ) == ("si",)

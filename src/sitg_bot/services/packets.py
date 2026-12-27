@@ -3,7 +3,7 @@ import hashlib
 import itertools
 import json
 from collections.abc import Iterable
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
@@ -11,18 +11,24 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sitg_bot.domain.game_rulesets import GameRulesetRegistry
 from sitg_bot.domain.packet import (
+    FLAT_PACKET_SCHEMA,
     SIMILAR_PACKET_QUESTION_FRACTION,
+    FlatPacket,
     Packet,
     packet_question_fingerprints,
+    packet_questions,
     question_content_fingerprint,
     similar_question_share,
 )
 from sitg_bot.packet_import import (
     ZeroThemesError,
-    packet_from_data,
+    content_packet_from_data,
+    packet_data,
     packets_from_document_bytes,
 )
+from sitg_bot.registries import DEFAULT_RULESETS
 from sitg_bot.services.author_exposure import (
     burn_author_content,
     lock_author_exposure,
@@ -43,9 +49,11 @@ from sitg_bot.services.tournaments import (
     PACKET_ACCESS_DEFAULT_POLICIES,
     TournamentService,
 )
+from sitg_bot.storage.content import question_placements
 from sitg_bot.storage.database import Database
 from sitg_bot.storage.models import (
     AuthorRecord,
+    FlatPacketQuestionRecord,
     LogicalPacketRecord,
     LogicalQuestionRecord,
     PacketDraftRecord,
@@ -71,9 +79,11 @@ class PacketAdminService:
     MAX_UPLOAD_BYTES = 4 * 1024 * 1024
     MAX_INTERPRETED_BYTES = 4 * 1024 * 1024
 
-    def __init__(self, database: Database) -> None:
+    def __init__(
+        self, database: Database, *, rulesets: GameRulesetRegistry = DEFAULT_RULESETS,
+    ) -> None:
         self.database = database
-        self.tournaments = TournamentService(database)
+        self.tournaments = TournamentService(database, rulesets=rulesets)
 
     async def _management_records(
         self,
@@ -200,12 +210,27 @@ class PacketAdminService:
                 "name": version.name, "year": version.year,
                 "lead_author": stored.packet.lead_author,
                 "authors": self._detected_authors(stored.packet),
-                "theme_count": len(stored.packet.themes),
-                "question_count": sum(len(theme.questions) for theme in stored.packet.themes),
+                "content_schema": stored.content_schema,
+                "theme_count": None if isinstance(stored.packet, FlatPacket)
+                else len(stored.packet.themes),
+                "question_count": len(packet_questions(stored.packet)),
             }
 
     @staticmethod
     async def _version_fields(session, version):
+        if version.content_schema == FLAT_PACKET_SCHEMA:
+            questions = (await session.execute(
+                select(FlatPacketQuestionRecord, QuestionRevisionRecord).join(
+                    QuestionRevisionRecord,
+                    QuestionRevisionRecord.id == FlatPacketQuestionRecord.question_revision_id,
+                ).where(FlatPacketQuestionRecord.packet_version_id == version.id)
+                .order_by(FlatPacketQuestionRecord.position)
+            )).all()
+            return {
+                "lead_author": version.lead_author_id,
+                **{f"questions.{i}.authors": question.author_ids
+                   for i, (_, question) in enumerate(questions)},
+            }, questions
         themes = (
             await session.scalars(
                 select(ThemeRevisionRecord)
@@ -265,7 +290,8 @@ class PacketAdminService:
             return {
                 "assignment_id": str(assignment_id),
                 "version": version.version_number,
-                "packet": asdict(stored.packet),
+                "packet": packet_data(stored.packet),
+                "content_schema": stored.content_schema,
                 "editor": dict(ruleset.packet_editor(context.settings)),
                 "errors": [],
                 "warnings": warnings,
@@ -314,7 +340,13 @@ class PacketAdminService:
 
     @staticmethod
     def _flat_fields(content: dict[str, object]) -> dict[str, object]:
-        fields = {key: value for key, value in content.items() if key != "themes"}
+        fields = {key: value for key, value in content.items()
+                  if key not in {"themes", "questions"}}
+        if "questions" in content:
+            for i, question in enumerate(content["questions"]):
+                fields.update({f"questions.{i}.{key}": value for key, value in question.items()
+                               if key != "author"})
+            return fields
         for i, theme in enumerate(content["themes"]):
             fields.update(
                 {f"themes.{i}.{key}": value for key, value in theme.items()
@@ -340,7 +372,7 @@ class PacketAdminService:
             allowed = (
                 path.startswith("themes.")
                 and path.endswith(".name")
-                or ".questions." in path
+                or (".questions." in path or path.startswith("questions."))
                 and path.rsplit(".", 1)[-1]
                 in {"text", "answer", "accepted_answers", "rejected_answers"}
             )
@@ -388,7 +420,7 @@ class PacketAdminService:
         notify_bound_telegram: bool = False,
     ) -> StoredPacket | None:
         self._require_reasonable_content_size(content)
-        packet = packet_from_data(content) if reupload_draft_id is None else None
+        packet = content_packet_from_data(content) if reupload_draft_id is None else None
         field_author_ids = {
             path: tuple(value) if isinstance(value, list) else value
             for path, value in field_author_ids.items()
@@ -409,7 +441,7 @@ class PacketAdminService:
                 assignment_id = UUID(target["assignment_id"])
                 expected_version = target["expected_version"]
                 content = self._draft_packet_content(reupload)
-                packet = packet_from_data(content)
+                packet = content_packet_from_data(content)
             assignment, old = await self._management_records(
                 session, tournament_id, assignment_id, actor_id
             )
@@ -434,7 +466,7 @@ class PacketAdminService:
                     }
                 ),
             )
-            before, after = asdict(stored.packet), asdict(packet)
+            before, after = packet_data(stored.packet), packet_data(packet)
             # A namesake reassociation is a correction even if spelling is unchanged.
             before["testers"] = (stored.packet.testers, tuple(t.id for t in previous_testers))
             after["testers"] = (
@@ -459,7 +491,7 @@ class PacketAdminService:
                 # canonical names, just as ordinary upload publication does.
                 packet, field_author_ids = self._resolved_packet_fields(packet, resolved, lead)
                 before_fields = self._flat_fields(before)
-                after_fields = self._flat_fields(asdict(packet))
+                after_fields = self._flat_fields(packet_data(packet))
                 after_fields["testers"] = after["testers"]
                 changes = {
                     key: "correction"
@@ -515,7 +547,7 @@ class PacketAdminService:
                 raise ValueError("; ".join(errors))
             # Capture the former author's exposure before changing statistical attribution.
             await burn_author_content(session, version_id=old.id)
-            fields = self._flat_fields(asdict(packet))
+            fields = self._flat_fields(packet_data(packet))
             resolved: dict[str, AuthorRecord] = {}
             author_ids = dict(field_author_ids)
             for path, selected in author_ids.items():
@@ -549,7 +581,7 @@ class PacketAdminService:
                 source_checksum=hashlib.sha256(
                     json.dumps(content, sort_keys=True).encode()
                 ).hexdigest(),
-                content=asdict(packet),
+                content=packet_data(packet),
                 validation_errors=[],
                 validation_warnings=warnings,
                 uploader_id=actor_id,
@@ -572,6 +604,7 @@ class PacketAdminService:
             version = PacketVersionRecord(
                 packet_id=old.packet_id,
                 version_number=number + 1,
+                content_schema=old.content_schema,
                 name=packet.name,
                 year=packet.year,
                 language=packet.language,
@@ -591,7 +624,13 @@ class PacketAdminService:
             logical_packet = await session.get(LogicalPacketRecord, old.packet_id)
             if "lead_author" in changes:
                 logical_packet.statistical_author_id = version.lead_author_id
-            for i, (old_theme, questions) in enumerate(rows):
+            if isinstance(packet, FlatPacket):
+                await self._write_flat_questions(
+                    session, version, packet, author_ids, rows, changes
+                )
+            for i, (old_theme, questions) in enumerate(
+                () if isinstance(packet, FlatPacket) else rows
+            ):
                 theme = packet.themes[i]
                 prefix = f"themes.{i}"
                 replace_theme = changes.get(f"{prefix}.name") == "substitution"
@@ -730,7 +769,13 @@ class PacketAdminService:
         return {key: value for key, value in draft.content.items() if key != "_reupload_target"}
 
     @staticmethod
-    def _require_reupload_shape(old: Packet, new: Packet) -> None:
+    def _require_reupload_shape(old: Packet | FlatPacket, new: Packet | FlatPacket) -> None:
+        if type(old) is not type(new):
+            raise ValueError("Reupload must retain the packet content schema")
+        if isinstance(old, FlatPacket):
+            if len(old.questions) != len(new.questions):
+                raise ValueError("Reupload must retain the same question count")
+            return
         if len(old.themes) != len(new.themes) or any(
             len(before.questions) != len(after.questions)
             for before, after in zip(old.themes, new.themes, strict=True)
@@ -745,6 +790,14 @@ class PacketAdminService:
             return tuple(resolved[" ".join(name.split())] for name in names)
 
         ids = {"lead_author": lead.id if lead else None}
+        if isinstance(packet, FlatPacket):
+            questions = []
+            for i, question in enumerate(packet.questions):
+                matched = authors(question.authors)
+                ids[f"questions.{i}.authors"] = tuple(a.id for a in matched)
+                questions.append(replace(question, authors=tuple(a.display_name for a in matched)))
+            return replace(packet, lead_author=lead.display_name if lead else "",
+                           questions=tuple(questions)), ids
         themes = []
         for i, theme in enumerate(packet.themes):
             theme_authors = authors(theme.authors)
@@ -834,11 +887,14 @@ class PacketAdminService:
             raise ValueError("Only DOCX, PDF and JSON packet files are supported")
         if not source or len(source) > self.MAX_UPLOAD_BYTES:
             raise ValueError(f"Packet file must be between 1 and {self.MAX_UPLOAD_BYTES} bytes")
-        packets = await asyncio.to_thread(packets_from_document_bytes, source, filename)
+        eligibility = await self.upload_eligibility(draft.creation_tournament_id, actor_id)
+        packets = await asyncio.to_thread(
+            packets_from_document_bytes, source, filename, ruleset_key=eligibility["ruleset_key"]
+        )
         if len(packets) != 1:
             raise ValueError("A reupload must contain exactly one packet")
         packet = packets[0]
-        self._require_reasonable_content_size(asdict(packet))
+        self._require_reasonable_content_size(packet_data(packet))
         async with self.database.transaction() as session:
             await lock_author_exposure(session)
             draft = await session.get(PacketDraftRecord, draft_id, with_for_update=True)
@@ -854,7 +910,9 @@ class PacketAdminService:
             ruleset = self.tournaments.rulesets.get(context.ruleset_key, context.ruleset_version)
             errors, warnings = self.validate(packet)
             errors.extend(ruleset.validate_content(packet, context.settings))
-            draft.content = {**asdict(packet), "_reupload_target": self._reupload_target(draft)}
+            draft.content = {
+                **packet_data(packet), "_reupload_target": self._reupload_target(draft)
+            }
             draft.source_filename = filename
             draft.source_checksum = hashlib.sha256(source).hexdigest()
             draft.validation_errors = errors
@@ -879,7 +937,7 @@ class PacketAdminService:
             content = json.loads(source)
             if not isinstance(content, dict):
                 raise TypeError("the document root must be an object")
-            packet = packet_from_data(content)
+            packet = content_packet_from_data(content)
         except (json.JSONDecodeError, TypeError, ValueError) as error:
             async with self.database.transaction() as session:
                 context = await self.tournaments.context(session, tournament_id)
@@ -924,7 +982,10 @@ class PacketAdminService:
                 "tournament_id": str(context.tournament_id),
                 "ruleset_key": context.ruleset_key,
                 "ruleset_version": context.ruleset_version,
-                "accepted_extensions": [".docx", ".pdf", ".json"],
+                "accepted_extensions": [".json"] if context.ruleset_key == "7o3x"
+                else [".docx", ".pdf", ".json"],
+                "upload_prompt": "7o3x accepts JSON only; use schema 7o3x.packet.v1 "
+                "with ordered questions" if context.ruleset_key == "7o3x" else None,
                 "maximum_bytes": self.MAX_UPLOAD_BYTES,
             }
 
@@ -943,7 +1004,7 @@ class PacketAdminService:
             raise ValueError("Only DOCX, PDF and JSON packet files are supported")
         if not source or len(source) > self.MAX_UPLOAD_BYTES:
             raise ValueError(f"Packet file must be between 1 and {self.MAX_UPLOAD_BYTES} bytes")
-        await self.upload_eligibility(tournament_id, uploader_id)
+        eligibility = await self.upload_eligibility(tournament_id, uploader_id)
         checksum = hashlib.sha256(source).hexdigest()
         parsed_content: dict[str, object] = {}
         try:
@@ -954,8 +1015,11 @@ class PacketAdminService:
                     parsed_content = {
                         key: value for key, value in decoded.items() if key != "_reupload_target"
                     }
-            packets = await asyncio.to_thread(packets_from_document_bytes, source, filename)
-            self._require_reasonable_content_size({"packets": [asdict(p) for p in packets]})
+            packets = await asyncio.to_thread(
+                packets_from_document_bytes, source, filename,
+                ruleset_key=eligibility["ruleset_key"],
+            )
+            self._require_reasonable_content_size({"packets": [packet_data(p) for p in packets]})
         except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as error:
             stored_content = parsed_content
             if (
@@ -1006,7 +1070,7 @@ class PacketAdminService:
 
     async def create_draft(
         self,
-        packet: Packet,
+        packet: Packet | FlatPacket,
         *,
         source_filename: str,
         source_checksum: str | None = None,
@@ -1022,7 +1086,7 @@ class PacketAdminService:
 
     async def _create_drafts(
         self,
-        packets: tuple[Packet, ...],
+        packets: tuple[Packet | FlatPacket, ...],
         *,
         source_filename: str,
         source_checksum: str | None = None,
@@ -1038,7 +1102,7 @@ class PacketAdminService:
                 await self._require_upload_access(session, context, uploader_id)
             ruleset = self.tournaments.rulesets.get(context.ruleset_key, context.ruleset_version)
             for packet in packets:
-                content = asdict(packet)
+                content = packet_data(packet)
                 encoded = json.dumps(content, ensure_ascii=False, sort_keys=True).encode()
                 errors, warnings = self.validate(packet)
                 errors.extend(ruleset.validate_content(packet, context.settings))
@@ -1063,7 +1127,7 @@ class PacketAdminService:
         return tuple(draft_ids)
 
     async def _similar_packet_warnings(
-        self, session: AsyncSession, packet: Packet
+        self, session: AsyncSession, packet: Packet | FlatPacket
     ) -> list[str]:
         """Warn, without blocking, when a draft duplicates a published packet's content.
 
@@ -1076,12 +1140,12 @@ class PacketAdminService:
             return []
         text_forms = {
             " ".join(question.text.lower().split())
-            for theme in packet.themes
-            for question in theme.questions
+            for question in packet_questions(packet)
         }
         collapsed = func.regexp_replace(
             func.lower(QuestionRevisionRecord.text), r"\s+", " ", "g"
         )
+        placements = question_placements()
         rows = (
             await session.execute(
                 select(
@@ -1092,12 +1156,12 @@ class PacketAdminService:
                 )
                 .select_from(QuestionRevisionRecord)
                 .join(
-                    PacketQuestionRecord,
-                    PacketQuestionRecord.question_revision_id == QuestionRevisionRecord.id,
+                    placements,
+                    placements.c.question_revision_id == QuestionRevisionRecord.id,
                 )
                 .join(
                     PacketVersionRecord,
-                    PacketVersionRecord.id == PacketQuestionRecord.packet_version_id,
+                    PacketVersionRecord.id == placements.c.packet_version_id,
                 )
                 .join(
                     LogicalPacketRecord,
@@ -1186,10 +1250,8 @@ class PacketAdminService:
             "ruleset_key": context.ruleset_key,
             "ruleset_version": context.ruleset_version,
             "packet_name": packet.name if packet is not None else "",
-            "theme_count": len(packet.themes) if packet is not None else None,
-            "question_count": (
-                sum(len(theme.questions) for theme in packet.themes) if packet is not None else None
-            ),
+            "theme_count": len(packet.themes) if isinstance(packet, Packet) else None,
+            "question_count": len(packet_questions(packet)) if packet is not None else None,
             "detected_authors": list(authors),
             "detected_testers": list(packet.testers) if packet is not None else [],
             "errors": list(draft.validation_errors),
@@ -1211,7 +1273,8 @@ class PacketAdminService:
                 "language": "und",
                 "lead_author": "",
                 "year": None,
-                "themes": [],
+                **({"schema": FLAT_PACKET_SCHEMA, "questions": []}
+                   if context.ruleset_key == "7o3x" else {"themes": []}),
             }
         )
         return {
@@ -1315,7 +1378,7 @@ class PacketAdminService:
         tester_bindings: dict[str, UUID] | None = None,
     ) -> dict[str, object]:
         self._require_reasonable_content_size(content)
-        packet = packet_from_data(content)
+        packet = content_packet_from_data(content)
         async with self.database.transaction() as session:
             await lock_author_exposure(session)
             draft = await session.scalar(
@@ -1377,7 +1440,9 @@ class PacketAdminService:
                 stored = await PostgresPacketRepository().get(session, old.id)
                 assert stored is not None
                 self._require_reupload_shape(stored.packet, packet)
-            draft.content = {**asdict(packet), **({"_reupload_target": target} if target else {})}
+            draft.content = {
+                **packet_data(packet), **({"_reupload_target": target} if target else {})
+            }
             draft.validation_errors = errors
             draft.validation_warnings = warnings
             draft.status = "validation_failed" if errors else "awaiting_confirmation"
@@ -1481,6 +1546,8 @@ class PacketAdminService:
                 context = await self.tournaments.context(session, draft.creation_tournament_id)
                 await self._require_draft_access(session, context, draft, administrator_id)
 
+            if expected_version is not None and draft.version != expected_version:
+                raise StaleWriteError("Packet draft has changed; review it again")
             packet = self._packet_from_content(draft.content)
             logical_packet = LogicalPacketRecord(uploader_id=draft.uploader_id)
             session.add(logical_packet)
@@ -1504,6 +1571,9 @@ class PacketAdminService:
             version = PacketVersionRecord(
                 packet_id=logical_packet.id,
                 version_number=1,
+                content_schema=(
+                    FLAT_PACKET_SCHEMA if isinstance(packet, FlatPacket) else "si.packet.v1"
+                ),
                 name=packet.name,
                 year=packet.year,
                 lead_author_id=lead_author.id if lead_author else None,
@@ -1515,7 +1585,12 @@ class PacketAdminService:
             await session.flush()
 
             store_testers(session, version.id, testers)
-            for theme_position, theme in enumerate(packet.themes, 1):
+            if isinstance(packet, FlatPacket):
+                _, author_ids = self._resolved_packet_fields(packet, operation_authors, lead_author)
+                await self._write_flat_questions(session, version, packet, author_ids)
+            for theme_position, theme in enumerate(
+                () if isinstance(packet, FlatPacket) else packet.themes, 1
+            ):
                 theme_authors = [await self._author(session, name, operation_authors)
                                  for name in theme.authors]
                 theme_author_ids = tuple(dict.fromkeys(author.id for author in theme_authors))
@@ -1589,6 +1664,13 @@ class PacketAdminService:
             for tournament_id in intended_tournaments:
                 await self.tournaments.require_modifiable(session, tournament_id)
                 context = await self.tournaments.context(session, tournament_id)
+                ruleset = self.tournaments.rulesets.get(
+                    context.ruleset_key, context.ruleset_version
+                )
+                errors, _ = self.validate(packet)
+                errors.extend(ruleset.validate_content(packet, context.settings))
+                if errors:
+                    raise ValueError("; ".join(errors))
                 access_defaults = {
                     name: context.policies.get(name, default)
                     for name, default in PACKET_ACCESS_DEFAULT_POLICIES.items()
@@ -1631,8 +1713,51 @@ class PacketAdminService:
             assert stored is not None
             return stored
 
+    @staticmethod
+    async def _write_flat_questions(
+        session, version, packet, author_ids, old_rows=(), changes=None,
+    ):
+        """Position-preserving corrections; only classified substitutions get new identities."""
+        changes = changes or {}
+        if old_rows and len(old_rows) != len(packet.questions):
+            raise ValueError("Packet structure cannot be changed in this editor")
+        logical_ids = set()
+        for i, question in enumerate(packet.questions):
+            path = f"questions.{i}"
+            previous = old_rows[i][1] if old_rows else None
+            substitute = previous is None or any(
+                changes.get(f"{path}.{field}") == "substitution"
+                for field in ("text", "answer", "accepted_answers", "rejected_answers")
+            )
+            logical = LogicalQuestionRecord(packet_id=version.packet_id) if substitute else (
+                await session.get(LogicalQuestionRecord, previous.question_id)
+            )
+            ids = author_ids[f"{path}.authors"]
+            if substitute or ids != previous.author_ids:
+                logical.author_ids = ids
+            session.add(logical)
+            await session.flush()
+            if logical.id in logical_ids:
+                raise ValueError("Flat packet repeats a logical question")
+            logical_ids.add(logical.id)
+            number = await session.scalar(select(func.max(QuestionRevisionRecord.revision_number))
+                                          .where(QuestionRevisionRecord.question_id == logical.id))
+            revision = QuestionRevisionRecord(
+                question_id=logical.id, revision_number=(number or 0) + 1,
+                text=question.text, answer=question.answer,
+                accepted_answers=list(question.accepted_answers),
+                rejected_answers=list(question.rejected_answers), commentary=question.commentary,
+                form=question.form, source=question.source, author_ids=ids,
+                inherits_theme_authors=False,
+            )
+            session.add(revision)
+            await session.flush()
+            session.add(FlatPacketQuestionRecord(
+                packet_version_id=version.id, position=i + 1, question_revision_id=revision.id,
+            ))
+
     async def _resolve_authors(
-        self, session: AsyncSession, packet: Packet, bindings: dict[str, UUID],
+        self, session: AsyncSession, packet: Packet | FlatPacket, bindings: dict[str, UUID],
         lead_author_id: UUID | None,
     ) -> tuple[dict[str, AuthorRecord], AuthorRecord | None]:
         resolved: dict[str, AuthorRecord] = {}
@@ -1721,18 +1846,21 @@ class PacketAdminService:
             raise ValueError("Interpreted packet content is too large")
 
     @staticmethod
-    def _optional_packet(content: dict[str, object]) -> Packet | None:
+    def _optional_packet(content: dict[str, object]) -> Packet | FlatPacket | None:
         try:
-            return packet_from_data(content)
+            return content_packet_from_data(content)
         except ValueError:
             return None
 
     @staticmethod
-    def _detected_authors(packet: Packet) -> tuple[str, ...]:
+    def _detected_authors(packet: Packet | FlatPacket) -> tuple[str, ...]:
         names = [packet.lead_author]
-        for theme in packet.themes:
-            names.extend(theme.authors)
-            names.extend(name for question in theme.questions for name in question.authors)
+        if isinstance(packet, FlatPacket):
+            names.extend(name for question in packet.questions for name in question.authors)
+        else:
+            for theme in packet.themes:
+                names.extend(theme.authors)
+                names.extend(name for question in theme.questions for name in question.authors)
         return tuple(
             dict.fromkeys(" ".join(name.split()) for name in names if name.strip())
         )
@@ -1789,7 +1917,7 @@ class PacketAdminService:
             version.library_released_at = datetime.now(UTC) if released else None
 
     @staticmethod
-    def validate(packet: Packet) -> tuple[list[str], list[str]]:
+    def validate(packet: Packet | FlatPacket) -> tuple[list[str], list[str]]:
         errors: list[str] = []
         warnings: list[str] = []
         if not packet.name.strip():
@@ -1802,40 +1930,44 @@ class PacketAdminService:
             warnings.append("Packet has no lead author")
         elif len(packet.lead_author) > 300:
             errors.append("Packet lead author must be no longer than 300 characters")
-        if not 8 <= len(packet.themes) <= 12:
+        flat = isinstance(packet, FlatPacket)
+        if not flat and not 8 <= len(packet.themes) <= 12:
             warnings.append("A packet normally contains 8–12 themes")
         seen_questions: set[str] = set()
-        for theme_index, theme in enumerate(packet.themes, 1):
-            if not theme.name.strip():
-                errors.append(f"Theme {theme_index} has an empty name")
-            elif len(theme.name) > 500:
-                errors.append(f"Theme {theme_index} name is longer than 500 characters")
-            if not theme.author.strip():
-                warnings.append(f"Theme {theme_index} has no author")
-            elif any(len(name) > 300 for name in theme.authors):
-                errors.append(f"Theme {theme_index} author is longer than 300 characters")
-            for question in theme.questions:
+        groups = [(None, packet.questions)] if flat else [
+            (theme, theme.questions) for theme in packet.themes
+        ]
+        for theme_index, (theme, questions) in enumerate(groups, 1):
+            if theme is not None:
+                if not theme.name.strip():
+                    errors.append(f"Theme {theme_index} has an empty name")
+                elif len(theme.name) > 500:
+                    errors.append(f"Theme {theme_index} name is longer than 500 characters")
+                if not theme.author.strip():
+                    warnings.append(f"Theme {theme_index} has no author")
+                elif any(len(name) > 300 for name in theme.authors):
+                    errors.append(f"Theme {theme_index} author is longer than 300 characters")
+            for position, question in enumerate(questions, 1):
+                label = f"Question {position}" if flat else (
+                    f"Theme {theme_index}, question {question.value}"
+                )
                 if not question.text.strip() or not question.answer.strip():
-                    errors.append(
-                        f"Theme {theme_index}, question {question.value} has empty content"
-                    )
-                if not (question.author or theme.author).strip():
-                    warnings.append(f"Theme {theme_index}, question {question.value} has no author")
-                elif any(len(name) > 300 for name in question.authors or theme.authors):
-                    errors.append(
-                        f"Theme {theme_index}, question {question.value} author is longer "
-                        "than 300 characters"
-                    )
+                    errors.append(f"{label} has empty content")
+                names = question.authors or (theme.authors if theme else ())
+                if not names:
+                    warnings.append(f"{label} has no author")
+                elif any(len(name) > 300 for name in names):
+                    errors.append(f"{label} author is longer than 300 characters")
                 normalized = " ".join(question.text.casefold().split())
                 if normalized in seen_questions:
-                    warnings.append(
+                    warnings.append(f"Duplicate question text at {label}" if flat else (
                         f"Duplicate question text in theme {theme_index} at {question.value}"
-                    )
+                    ))
                 seen_questions.add(normalized)
                 if not question.form.strip():
-                    warnings.append(f"Theme {theme_index}, question {question.value} has no form")
+                    warnings.append(f"{label} has no form")
                 if not question.source.strip():
-                    warnings.append(f"Theme {theme_index}, question {question.value} has no source")
+                    warnings.append(f"{label} has no source")
         return errors, warnings
 
     @staticmethod
@@ -1886,8 +2018,8 @@ class PacketAdminService:
         return author
 
     @staticmethod
-    def _packet_from_content(content: dict[str, object]) -> Packet:
-        return packet_from_data(content)
+    def _packet_from_content(content: dict[str, object]) -> Packet | FlatPacket:
+        return content_packet_from_data(content)
 
     async def _require_upload_access(self, session, context, player_id: UUID) -> bool:
         """Check upload permission and return whether the actor has a management role."""

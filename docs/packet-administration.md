@@ -41,7 +41,8 @@ Each question requires integer `value`, `text`, and `answer`; optional fields ar
 lists replace them. Legacy `author` strings denote one person; `authors` takes precedence. Use
 `packet_to_json`/`packet_from_data` in the importer as the serialization contract.
 Uploads also accept an array of packet objects. JSON remains supported internally but is
-not advertised in Telegram's upload prompt.
+not advertised in the SI Telegram upload prompt; the flat 7o3x ruleset instead shows a
+JSON-only upload/reupload prompt derived from its upload eligibility.
 
 A theme may optionally start with one zero-point question (`"value": 0`), followed by
 its usual increasing positive values. DOCX/PDF use `0. [answer form] Question text`.
@@ -74,6 +75,66 @@ JSON object for a single packet or an array for several. The shared byte API is
 reject multi-packet input instead of silently discarding packets. Limits include 128 packets
 per document, 512 PDF pages, and 8 MiB of extracted text. Uploads retain the existing 4 MiB
 file and combined interpreted-content limits. These are separate from per-game SI limits.
+
+### 7o3x packet backend
+
+`FlatPacket`, `flat_packet_from_data` and `packet_to_json` implement `7o3x.packet.v1`.
+JSON intake, drafts, publication/revisions, author/tester exposure and library backend
+projections support this content through the default ruleset/content registries
+(`registries.py`); tests may also inject explicit same-version registries.
+The Mini App packet editor and library presentation consume these flat contracts
+(see [mini-app](mini-app.md)); library cards add a narrow flat-only `question_count`
+projection, and management packet cards expose `content_schema` for reupload prompts.
+The dedicated parser requires an object of this shape:
+
+```json
+{
+  "schema": "7o3x.packet.v1",
+  "name": "Packet name",
+  "questions": [
+    {"text": "Question text", "answer": "Primary answer", "authors": ["Author name"]}
+  ]
+}
+```
+
+Packet metadata (`year`, `lead_author`, `language`, `testers`) and all individual SI question
+fields except `value` are supported. Question order is array order; there are no themes,
+implicit authors inherited from themes, or point values. Explicit `authors` takes precedence
+over legacy `author`, and tester slots preserve namesakes. The parser rejects themes, values
+(including null), empty names/text/answers, invalid metadata/types and question counts outside
+1–4096. `schema` is required. `content_packet_from_data` dispatches the explicit schema;
+missing schema remains legacy SI. `packet_data` is the editable/stored projection and
+omits flat question values entirely (including null). SI parsing/serialization is unchanged.
+JSON uploads can still batch multiple packet objects into independent drafts; batching does
+not permit multiple packets in a 7o3x game. Upload eligibility advertises only `.json` for
+7o3x and supplies `upload_prompt`; DOCX/PDF intake reports a JSON-only error before any SI
+converter runs. No new document parser is implemented.
+
+Flat editor fields use `questions.<zero-based-position>.<field>` instead of theme paths.
+Question text, primary/accepted/rejected answers support correction or substitution; other
+fields remain correction-only. Reuploads require the same content schema and question count,
+retaining logical question identities by position. Saves preserve optimistic versions,
+manager authorization, assignment propagation/branching, immutable historical revisions,
+author bindings and ordered tester bindings. Flat warnings retain author, form/source,
+duplicate and published-similarity checks but never suggest SI theme counts.
+
+`SevenOThreeXContentAdapter` is same-version (`7o3x`, 1), but not in the default registry.
+It projects one play unit for the entire ordered packet using real logical/revision IDs.
+Any reserved/burnt question for any participant, or any participant's packet block, removes
+the entire unit; no fresh subset is returned. The shared global `question` claim namespace,
+transactional filtering and cache isolation remain in use. Successful-start burns belong
+to execution integration; this backend does not make game creation operational.
+
+Flat library pages have `kind: questions`, `content_schema`, and ordered `questions`, with
+`position`, revision `id`, `logical_id` and author IDs; they have no synthetic title or value.
+Access/release/confirmation/reservation checks and transactional download queues are shared
+with SI. Shared DOCX export numbers flat question positions without inventing point values
+or theme headings; export support is not document-import support. Library responses/cards
+include ruleset/content context, and question statistics filter the originating ruleset.
+The current SI author profile's counts remain SI-only; shared author-link attribution and
+exposure enumeration also find flat placements. Full flat profile statistics are not added.
+The [ruleset foundation](game-rulesets.md#7o3x-v1-foundation-not-activated) defines the
+whole-packet planning and question-identity contract for execution integration.
 
 ## Initial import and verification
 
@@ -212,8 +273,9 @@ snapshots and statistical evidence. Independently substituted versions are not o
 Managers may reupload an assignment's adopted packet to correct bulk parsing errors.
 This is always a correction, not a substitution: packet, theme, and question logical
 identities are retained by position. The file must contain exactly one packet with the
-same theme count and the same question count in each corresponding theme; equal overall
-question totals alone are insufficient.
+same theme count and the same question count in each corresponding SI theme; equal overall
+question totals alone are insufficient. Flat 7o3x reuploads instead require the same ordered
+question count and content schema, without themes or values.
 
 The manager starts reupload from the packet management card, then follows an actor-authorized
 Telegram intake link and sends one DOCX, PDF, or JSON file. Intake is bound to a prepared
@@ -336,6 +398,16 @@ optional and a draft with warnings may be published; nothing is rejected automat
 An upload interpreted as having no themes at all stores the failed draft and flags the
 returned summary with `themes_missing`; the Telegram upload reply then adds a dedicated
 warning that links an LLM prompt for correcting the source file's formatting.
+
+`packet_versions.content_schema` distinguishes immutable SI and flat versions, with the safe
+legacy default `si.packet.v1`. `flat_packet_questions` places existing question revisions by
+positive position (primary key: version/position; unique version/revision). It adds neither
+a new question format nor optional SI themes/values. Writers and projections reject repeated
+logical questions. Shared logical questions/coauthors preserve attribution and historical
+exposure across corrections; substitutions create new logical questions. A flat question's
+linked authors burn that question, while packet leads, uploaders, managers and historical
+testers protect the entire flat packet; removing credits/roles/tester membership never
+clears permanent burns.
 
 SI values are stored on packet question placements. Import validates those values against
 the creation tournament's current SI parameters; selection and assignment validate the

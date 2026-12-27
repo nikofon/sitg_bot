@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy import select
 
 from sitg_bot.domain.game_settings import GameSettings
+from sitg_bot.domain.seven_o_three_x_settings import SevenOThreeXSettings
 from sitg_bot.storage.models import (
     GameEventRecord,
     GameParticipantRecord,
@@ -14,8 +15,8 @@ from sitg_bot.storage.models import (
 )
 
 TIMED_DELIVERY_EVENTS = frozenset({
-    "question_cost_announced", "question_token_revealed", "player_buzzed", "answer_judged",
-    "question_completed",
+    "question_started", "question_cost_announced", "question_token_revealed", "player_buzzed",
+    "answer_judged", "question_completed",
 })
 QUESTION_REVEAL_STAGES = frozenset({"question_reveal_start", "question_reveal"})
 
@@ -44,7 +45,10 @@ async def sync_delivery_deadline(session, game) -> bool:
         deadline_name = (
             "progression_deadline" if game.progression_deadline is not None else "buzz_deadline"
         )
-        source_kinds = ("question_cost_announced", "question_token_revealed", "answer_judged")
+        source_kinds = (
+            "question_started", "question_cost_announced", "question_token_revealed",
+            "answer_judged",
+        )
     if getattr(game, deadline_name) is None:
         return False
     timing_receipt = TelegramGameViewRecord.messages["_delivery_timing"]
@@ -99,7 +103,9 @@ async def sync_delivery_deadline(session, game) -> bool:
     if not delivered:
         return False
 
-    settings = GameSettings.from_mapping(game.assignment_plan["parameters"])
+    plan = game.assignment_plan
+    settings_type = SevenOThreeXSettings if plan.get("ruleset_key") == "7o3x" else GameSettings
+    settings = settings_type.from_mapping(plan["parameters"])
     if appeal_window:
         delay = (
             settings.last_question_to_theme_complete_delta
@@ -113,6 +119,8 @@ async def sync_delivery_deadline(session, game) -> bool:
             delay += settings.buzz_timer_countdown_delta
     elif game.progression_stage == "buzz_timer_start":
         delay = settings.buzz_timer_countdown_delta
+    elif source.kind == "question_started":
+        delay = settings.message_delta
     elif source.kind == "question_cost_announced":
         delay = settings.question_cost_announcement_delta
     else:

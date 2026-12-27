@@ -131,9 +131,12 @@ Upload checks tournament permission before accepting a bounded file; it reports 
 counts, and authors, then offers authorized preview/edit, publish, or reject actions. The
 upload session accepts several files — sent one after another or as a Telegram media group;
 each file is imported separately into the same tournament until `/cancel` ends the session.
+The upload prompt follows the tournament's ruleset eligibility: the flat 7o3x ruleset
+shows a JSON-only prompt (schema `7o3x.packet.v1`) instead of the DOCX/PDF document prompt.
 Manager packet modification uses the Mini App. Packet reupload starts there through an
 actor-authorized `/start reupload_<draft-id>` link, then accepts exactly one file for that
-draft and adopted version. Successful intake exits the session and sends the same upload
+draft and adopted version. A flat 7o3x reupload prompts for ONE ordered-question JSON file
+instead of the SI theme/question-count document prompt. Successful intake exits the session and sends the same upload
 preview/edit and publish/reject controls. Reupload publish controls pin the displayed draft
 revision; after editing, confirmation must use the updated editor revision. `/cancel` stops
 intake without changing published content. Remaining placeholder destinations are tracked
@@ -185,6 +188,66 @@ The service rechecks membership, pinned SI capabilities, and question/appeal ide
 the game lock. Persisted prompts keep their original target across restarts, so an old reply
 cannot become an answer to a later question. Public views use platform player IDs; username
 links require consent and a shared completed game.
+
+## Native flat 7o3x delivery
+
+The same delivery engine (ordered event cursor, message/prompt ledger, per-chat locks,
+reveal coalescing and chunking, durable timing, cleanup) also projects the flat
+7o3x ruleset for Ladder games. The gateway constructs `TelegramGameService` with the
+activated default registries (`registries.py`), matching every other consumer. Flat differences:
+
+- No themes or costs: the flat beginning replaces the SI theme list with two extra
+  messages sent together with the start message: a short rules outline built from the
+  effective snapshotted targets (`Answer {correct} questions correctly to win. If you
+  answer {incorrect} questions incorrectly, you automatically lose.`) and the assigned
+  packet size (`Game is played on {count} questions`) taken from the immutable
+  materialized round count, never from mutable packet content. Ledger keys `start:rules`
+  and `start:questions` make both idempotent across retries and restarts.
+  `game_started` is followed by `question_started`, which announces the ordered question
+  number in its own message (`Question №N`, U+2116) from the materialized packet rounds.
+  Question `value` is null and never rendered; `/themes` and theme lists stay unavailable
+  because flat games announce no themes (capability-gated, never a fake list).
+- Scores are pairs: participant scores are `{correct, incorrect}`. `/score`, `/results`,
+  `scoreboard` events and explicit recovery counters render ✅/❌ counts ordered by the backend
+  ranking contract (`domain/seven_o_three_x.ranking_key`); presenters never re-derive flat rules.
+  Automatic scores are fresh, event-ledger-deduplicated messages only after question completion,
+  and only if that question changed official counters/progress. They use the event's immutable
+  scoreboard snapshot, not a newer live view. Wrong attempts never send/edit a score mid-question;
+  later changed questions each get their own summary. Unchanged/practice-only questions are silent.
+  The separate `counters` recovery/appeal projection remains editable.
+  Final results show the backend's shared places, won/lost markers and the recorded
+  ruleset/tournament rating changes — never point totals or “Without penalties”.
+- Winning and losing: reaching the correct target wins; reaching the incorrect target
+  eliminates. `answer_counts_updated` carries the effective counter/outcome/winning-order
+  facts and triggers a one-time localized notice naming the winner/loser. Terminal
+  players remain participants and spectators: they keep viewing, reconnect, chat, pause,
+  appeal and the appeal electorate. Before Bananza, buzz/answer are denied with outcome-specific
+  messages (`game.denied.outcome_won` / `game.denied.outcome_lost`) instead of generic
+  ineligibility text. When every actual player has won/lost, `bananza_activated` sends one
+  localized, event-ledger-deduplicated notice that everyone may continue playing/buzzing without
+  affecting final results. Its `message_delay` gate persists across retries/restarts.
+  Bananza restores normal per-question eligibility; spent attempts, pauses and other restrictions
+  still apply. Displayed official counts stay unchanged by practice answers.
+- Appeals reuse the existing selection/voting/escalation flow unchanged. A mid-game
+  `appeal_score_corrected` re-edits the durable counters message; after completion it
+  re-renders the final results message. Corrections restore or remove buzz eligibility
+  and can revise the winner order without any replay.
+- Reconnection shows the same ordered question number header instead of a theme/cost
+  announcement, then restores the question text (hidden while another player answers),
+  the answer, commentary and accepted answers only after completion, plus the counters
+  message.
+- Flat message spacing: `FLAT_FLOW_DELAYS` measures `game_started → question_started`
+  with `message_delay`, `question_completed → question_started`/`game_completed` with
+  `between_questions_delay`, and `question_started → question_token_revealed` with
+  `message_delay`, all from actual Telegram delivery time. The numbered header is therefore
+  spaced from its own question routine twice over: the gameflow emits `question_started`
+  alone and reuses progression stage `question_reveal_start` with a persisted
+  `message_delay` deadline, so the reveal, buzz and answer deadlines only start after it and
+  never expire unseen, while the delivery-relative gate keeps the visible spacing correct
+  when a header send is flood-waited, retried or restarted after that backend deadline.
+  The gate expires once, so later token frames of the same question are never re-delayed,
+  and with `message_delay` of zero the header and the first reveal stay in one transition.
+  Bananza continuation retains the ordinary backend reveal/buzz timings for remaining questions.
 
 ## Recovery, exit, and cleanup
 

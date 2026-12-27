@@ -28,6 +28,7 @@ from sitg_bot.storage.models import (
 
 LOGGER = logging.getLogger(__name__)
 
+FLAT_RULESET_KEY = "7o3x"
 PROFILE_GAME_LIMIT = 20
 MEMBERSHIP_VISIBLE_STATUSES = frozenset({"invited", "registered", "approved", "active"})
 PARTICIPANT_STATUSES = frozenset({"approved", "active"})
@@ -56,9 +57,11 @@ class TournamentProfileService:
             )
             memberships = await self._membership_rows(session, tournament_id)
             classic = type_version.key == "classic" if type_version else False
+            flat = ruleset_version is not None and ruleset_version.key == FLAT_RULESET_KEY
             now = datetime.now(UTC)
             return {
                 "type_key": type_version.key if type_version else "",
+                "ruleset_key": ruleset_version.key if ruleset_version else "",
                 "tournament": {
                     "id": tournament.id,
                     "name": tournament.name,
@@ -83,7 +86,7 @@ class TournamentProfileService:
                     if classic
                     else None
                 ),
-                "games": await self._games_projection(session, tournament, classic),
+                "games": await self._games_projection(session, tournament, classic, flat),
                 "leaders": await self._leaders_projection(
                     session, tournament, memberships, classic
                 ),
@@ -153,12 +156,13 @@ class TournamentProfileService:
         ]
 
     async def _games_projection(
-        self, session: AsyncSession, tournament: TournamentRecord, classic: bool
+        self, session: AsyncSession, tournament: TournamentRecord, classic: bool,
+        flat: bool = False,
     ) -> dict[str, object]:
         if not classic:
             return {
                 "kind": "ladder",
-                "items": await self._recent_games(session, tournament.id),
+                "items": await self._recent_games(session, tournament.id, flat=flat),
             }
         return {
             "kind": "classic",
@@ -166,7 +170,7 @@ class TournamentProfileService:
         }
 
     async def _recent_games(
-        self, session: AsyncSession, tournament_id: UUID
+        self, session: AsyncSession, tournament_id: UUID, *, flat: bool = False
     ) -> list[dict[str, object]]:
         games = list(
             (
@@ -181,7 +185,9 @@ class TournamentProfileService:
                 )
             )
         )
-        participants = await self._participant_rows(session, tuple(game.id for game in games))
+        participants = await self._participant_rows(
+            session, tuple(game.id for game in games), flat=flat
+        )
         return [
             {
                 "game_id": game.id,
@@ -193,7 +199,7 @@ class TournamentProfileService:
 
     @staticmethod
     async def _participant_rows(
-        session: AsyncSession, game_ids: tuple[UUID, ...]
+        session: AsyncSession, game_ids: tuple[UUID, ...], *, flat: bool = False
     ) -> dict[UUID, list[dict[str, object]]]:
         if not game_ids:
             return {}
@@ -212,6 +218,18 @@ class TournamentProfileService:
                     "nickname": player.public_nickname,
                     "score": participant.score,
                     "place": participant.final_place,
+                    # Flat games are scored by the counter pair and early outcome;
+                    # their legacy scalar score is not a performance fact.
+                    **(
+                        {
+                            "correct_count": participant.correct_count,
+                            "incorrect_count": participant.incorrect_count,
+                            "outcome": participant.outcome,
+                            "winning_order": participant.winning_order,
+                        }
+                        if flat
+                        else {}
+                    ),
                 }
             )
         for summaries in grouped.values():

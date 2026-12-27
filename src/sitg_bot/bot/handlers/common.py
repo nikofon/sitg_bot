@@ -114,11 +114,17 @@ async def handle_start(
         from sitg_bot.bot.state.settings import PacketUploadState
 
         draft_id = UUID(hex=reupload.group(1))
-        await backend.reupload_draft(telegram_update_claim, draft_id=draft_id)
+        prepared = await backend.reupload_draft(telegram_update_claim, draft_id=draft_id)
         await state.set_state(PacketUploadState.waiting_document)
         await state.update_data(reupload_draft_id=str(draft_id))
+        # Flat 7o3x reuploads accept JSON only; the SI document prompt stays unchanged.
+        prompt = (
+            "packet_upload.reupload_json_prompt"
+            if prepared.get("ruleset_key") == "7o3x"
+            else "packet_upload.reupload_prompt"
+        )
         await send_message_model(
-            message, MessageModel(localization.text("packet_upload.reupload_prompt", locale))
+            message, MessageModel(localization.text(prompt, locale))
         )
         return
     invite = re.fullmatch(

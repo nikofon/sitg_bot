@@ -27,8 +27,9 @@ and PostgreSQL [gameplay integration](../tests/integration/test_telegram_gamepla
 
 ## Persistent execution
 
-`PersistentGameService` materializes the stored plan into game themes, rounds, and participant
-state. Commands lock the game row, validate the actor/current phase, apply domain decisions,
+Both assignment entry points use `PersistentGameService._materialize_plan` to pin ordered
+rounds and their packet-version/position provenance. SI additionally materializes game themes;
+flat 7o3x questions have no theme or value. Participant state remains shared. Commands lock the game row, validate the actor/current phase, apply domain decisions,
 and commit state, score facts, and ordered events together. `Transition` returns the resulting
 snapshot and events; adapters render them rather than advance their own game state.
 
@@ -73,8 +74,10 @@ independent of the existing five-minute disconnected-player pause abandonment ru
 The implemented boundary combines a ruleset contract with a same-version content adapter. It
 covers parameter parsing, stored-content projection, content and lobby validation, play-unit
 and claim planning, seeded immutable assignment, answer judgment, scoring, and ranking.
-The stored plan is ruleset-neutral; progression persistence and event execution are still
-SI-specific and must be generalized before registering another ruleset.
+The stored plan and round provenance are ruleset-neutral. The shared persisted countdown,
+reveal, buzz, answer, pause, recovery and appeal flow supports SI and 7o3x v1 through
+ruleset-owned parameters, judgment and ranking. Both rulesets are registered in the single
+composition owner `registries.py`; SI Classic remains unavailable for 7o3x.
 
 All supported rulesets share these properties:
 
@@ -101,6 +104,124 @@ manager changes cannot alter it.
 
 Tournament type and ruleset can change during setup and become immutable at setup
 finalization. Assigned games always keep their original version and parameters.
+
+## 7o3x v1 backend (Ladder-only, activated)
+
+`domain/seven_o_three_x.py`, `domain/seven_o_three_x_settings.py` and the shared persistent
+host implement **Ladder-only** planning and execution. Classic combinations are
+rejected, not assigned SI standings semantics. `registries.py` is the single composition
+owner of `DEFAULT_RULESETS` and `DEFAULT_CONTENT_ADAPTERS` and registers both shipped
+rulesets, so every default-constructed consumer (server services, gateway, Telegram game
+delivery, packet blocks/library, notification reconciliation, console dispatch) resolves
+7o3x. Migration `0025_register_7o3x_descriptors` registers the matching database
+descriptors: active `7o3x` version 1 (display name exactly `7o3x`) and Ladder type version 2
+declaring `["si", "7o3x"]` compatibility; Classic stays SI-only. Registry wiring and
+descriptor registration ship together; running deployment/migration execution against
+production databases is separate authority. The [packet backend](packet-administration.md#7o3x-packet-backend)
+and execution tests additionally cover explicit same-version registry injection.
+
+- Identity is `7o3x`, version `1`; content schema is `7o3x.packet.v1`.
+- `FlatPacket` holds ordered `questions`, without themes or question values. The shared
+  `Question` fields and answer-matching logic are reused; `value=None` is internal only
+  and is omitted from flat JSON. SI still requires integer values and retains its JSON shape.
+- `SevenOThreeXSettings` exposes `correct_target=7`, `incorrect_target=3`, shared ready/message,
+  reveal, buzz, answer and between-question timings, pause permission and player limits.
+  The existing 12-player hard cap and shared setting validation apply. Targets are positive
+  integers, independent of packet length. Player defaults remain four; policy controls
+  defaults/overrides, and tournament types can narrow capacity. SI-specific parameters are absent.
+- `packet_play_unit` projects one **complete packet** with ordered pinned question revisions
+  and canonical `question` claims using logical question IDs. `fresh_packet_unit` returns
+  that entire unit or none if any participant's reservation/burn conflicts, or the packet is
+  blocked. `SevenOThreeXContentAdapter` supplies this projection from ordered immutable
+  `flat_packet_questions` placements, reusing transactional global claims, block filtering
+  and database-scoped caches. It never returns a fresh subset.
+- `prepare_assignment` requires exactly one selected packet and one compatible whole-packet
+  unit. It retains every question in placement order, independent of seed, snapshots all
+  parameters, and defensively freezes its plan mappings. Initial state contains `phase=lobby`,
+  zero-based `next_question=0` and `exposure_boundary=successful_start`. Execution must burn
+  every planned question for participants and consenting observers in the successful lobby
+  start/assignment transaction, not at an SI theme-list announcement. Both start paths implement
+  this atomically; rollback burns nothing. Later cancellation, failed joins or observer departure
+  never release those burns. Observers admitted after assignment burn immediately after consent.
+  SI's theme-list disclosure and pre-disclosure release behavior remain unchanged.
+- `AnswerCounts` holds correct/incorrect counters and ordinary threshold classification.
+  The descending `ranking_key` puts winners first by persisted winning-answer event order;
+  all others compare correct descending then mistakes ascending. Equal keys are actual ties.
+  The host persists correct/incorrect counters, outcome (`won`, `lost`, or null), and the
+  effective winning answer's immutable game-event sequence. Finished competitors remain ordinary
+  participants: only future buzz eligibility changes, not audience presence, appeal rights,
+  electorate membership, results or rating participation. Reconnection does not clear outcomes.
+
+When every actual game player (including disconnected competitors, excluding observers/Chairs)
+has a competitive won/lost outcome, **Bananza** activates automatically. It is a persisted,
+one-way continuation phase, not another tournament setting. All active, joined players regain
+buzz eligibility, subject to the normal once-per-question, reveal, pause and accepted-buzz
+rules. Remaining packet questions continue with ordinary deadlines; competitive terminal
+outcomes alone never end the packet. A localized notice explains that everyone can keep
+playing without affecting the final results.
+
+Bananza attempts retain judgments, content history and exposure, but persist
+`competitive=false` and zero official ledger deltas. Official counters, winner order, results
+and ratings exclude them permanently. Appeals still recalculate competitive answer facts
+without replay, even after activation; this may change official outcomes but never unsets
+Bananza or promotes a later practice answer into competition. Practice-answer appeals can
+correct/neutralize practice history without changing official results. Migration
+`0026_bananza_continuation` adds `games.bananza` (historical default false) and
+`answer_attempts.competitive` (historical default true). Reads never activate continuation or
+reopen finished historical games.
+
+Every selected question uses ordinary reveal and close deadlines, even when nobody can buzz.
+There are no theme/value announcements or synthetic SI points. After countdown, `message_delay`
+precedes the first question; each question then emits its ordered number header and waits
+another `message_delay` before revealing the text. A zero delay puts the header and first reveal
+in the same transition. Live Telegram receipts anchor the header and reveal delays, the buzz
+window after the full reveal, and the answer window after the buzzer's prompt.
+`between_questions_delay` gives players time to appeal after the answer is delivered,
+including on the final question.
+
+Approved appeals recalculate effective counters, status and winning order from corrected
+chronological answer facts (`recalculate_answers`), without replay or hypothetical answers.
+The first effective threshold crossing determines terminal status; later actual facts still
+count. This also handles corrected histories whose totals reach both targets without guessing
+from totals alone. Accepting an incorrect answer retains earlier wrong attempts and explicitly
+neutralizes later attempts on that question: neutralized answers count neither way. Original
+attempts and original judgments remain, with append-only corrective ledger/event facts.
+Current-question eligibility is restored or removed only for active, joined, unattempted
+participants; an already accepted buzz remains its original in-flight opportunity.
+
+Migration `0024_flat_game_execution` follows `0023_flat_packet_content`, backfills SI round
+provenance and historical accepted-incorrect neutralizations, and preserves SI scalar columns
+and defaults. Counter deltas on `score_ledger` are authoritative flat score facts; its legacy
+scalar delta remains zero for flat answers. Participant and result rows carry both counters,
+outcome and winning order. Result/rating context is the pinned game's ruleset; global ratings
+remain keyed by ruleset. Library aggregates exclude neutralized attempts.
+`0025_register_7o3x_descriptors` then registers the active descriptors above. It owns
+exactly two canonical rows, identified by deterministic ids plus their full expected
+contract: absent rows are inserted, exactly matching rows make re-runs idempotent and
+reactivate a legitimately retired canonical row, and any non-owned or divergent collision
+refuses the upgrade atomically instead of normalizing foreign data. Downgrade deletes only
+unpinned positively identified canonical rows and retires (never rewrites) pinned ones.
+
+Backend projections for later surfaces:
+- `GameSnapshot.settings` is the actual ruleset parameter type, not an SI fallback.
+- Flat participant/scoreboard/finalized `score` is `{correct, incorrect}`; counters, `outcome`
+  and `winning_order` are also explicit. SI scores remain scalar.
+- `QuestionSnapshot.value` is null for flat content; pinned `question_revision_id`,
+  `source_packet_version_id` and `source_position` identify the question path.
+- Flat start emits `game_started` then `question_started` (round/sequence), reusing shared
+  token, buzz, judgment and close events. No SI theme or cost events are emitted. A positive
+  `message_delay` makes `question_started` its own transition before the reveal events.
+- Flat `answer_judged` supplies `count_delta` instead of `score_delta` and its `competitive`
+  scope. Competitive attempts are followed by `answer_counts_updated`; practice attempts have
+  zero deltas and no competitive-counter update. A changed-score question emits one immutable
+  `scoreboard` (`reason=question_completed`) immediately after `question_completed`, including
+  actual correct/incorrect counters, even though its SI scalar delta is zero. Unchanged questions
+  (including practice-only questions) emit no automatic scoreboard. Appeal corrections include
+  counter deltas and explicit neutralization; attempt snapshots expose `neutralized` and
+  `competitive`, and game snapshots expose `bananza`. Finalized events include ruleset key/version.
+
+This backend is not user-facing activation or flat Telegram-delivery acceptance. Consumers
+must render counter pairs/terminal spectators and handle the flat events before registration.
 
 ## SI ruleset
 

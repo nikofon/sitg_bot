@@ -1,4 +1,5 @@
 import type {
+  PlayerGameQuestion,
   PlayerGameResource,
   PlayerGameTheme,
   PlayerPlacementKind,
@@ -9,6 +10,7 @@ import type {
 import type { I18n } from "../i18n";
 import type { MessageKey } from "../i18n/en";
 import { element } from "./dom";
+import { flatOutcomeBadge, flatScorePair, hasFlatFacts } from "./flat-results";
 
 export interface ProfileHandlers {
   selectRuleset: (key: string) => void;
@@ -151,7 +153,11 @@ function participantRows(
             participant.tournament_rating_after != null
               ? element("span", {}, `${i18n.t("profile.tournament_rating")}: ${formatRating(participant.tournament_rating_after, i18n)}`)
               : null)),
-        element("span", { className: "game-participant-score" }, String(participant.score)),
+        // Flat games show the real counter pair and outcome; SI rows keep the scalar score.
+        hasFlatFacts(participant)
+          ? flatScorePair(participant, i18n)
+          : element("span", { className: "game-participant-score" }, String(participant.score)),
+        flatOutcomeBadge(participant, i18n),
       ),
     ),
   );
@@ -305,6 +311,23 @@ export function renderPlayerProfile(
     );
   }
 
+  if (resource.flat_statistics) {
+    // Settled flat counter facts only; SI sections stay null and are never mixed in.
+    const flat = resource.flat_statistics;
+    content.append(element("section", { className: "profile-section profile-flat-statistics" },
+      element("h3", {}, i18n.t("profile.flat_statistics")),
+      element("dl", { className: "profile-stats-summary" },
+        ...([
+          [i18n.t("profile.games"), String(flat.games)],
+          [i18n.t("profile.wins"), String(flat.won)],
+          [i18n.t("profile.losses"), String(flat.lost)],
+          [i18n.t("profile.correct"), String(flat.correct)],
+          [i18n.t("profile.incorrect"), String(flat.incorrect)],
+          [i18n.t("profile.accuracy"), flat.accuracy === null ? "—" : `${flat.accuracy}%`],
+        ] as const).map(([label, value]) =>
+          element("div", { className: "profile-stat" }, element("dt", {}, label), element("dd", {}, value))))));
+  }
+
   if (resource.ruleset_key === "si") {
     const si = resource.si_statistics;
     const number = (value: number | null | undefined): string =>
@@ -436,6 +459,72 @@ function themeGrid(
   );
 }
 
+const FLAT_MARK_CLASSES: Record<string, string> = {
+  correct: "answer-mark answer-correct",
+  incorrect: "answer-mark answer-incorrect",
+  neutralized: "answer-mark answer-neutralized",
+};
+
+const FLAT_MARK_KEYS: Record<string, MessageKey> = {
+  correct: "profile.correct",
+  incorrect: "profile.incorrect",
+  neutralized: "profile.neutralized",
+};
+
+function flatMarkCell(
+  status: string | undefined,
+  i18n: I18n,
+): HTMLElement {
+  const label = status !== undefined ? i18n.t(FLAT_MARK_KEYS[status]!) : i18n.t("profile.no_answer");
+  return element("td", { className: "answer-cell" },
+    element("span", {
+      className: status !== undefined ? FLAT_MARK_CLASSES[status]! : "answer-mark answer-none",
+      title: label,
+      "aria-label": label,
+    }));
+}
+
+/** Ordered flat grid: participants × real packet positions, no text/answers/themes. */
+function flatQuestionGrid(
+  questions: PlayerGameQuestion[],
+  participants: PlayerProfileGameParticipant[],
+  i18n: I18n,
+  openPlayer: (playerId: string) => void,
+): HTMLElement {
+  const section = element("section", { className: "profile-section player-game-themes player-game-flat" },
+    element("h3", {}, i18n.t("profile.question_grid")));
+  if (!questions.length) {
+    section.append(element("p", { className: "field-help" }, i18n.t("profile.no_questions")));
+    return section;
+  }
+  const head = element("tr", {}, element("th", { scope: "col" }, i18n.t("profile.participants")));
+  for (const question of questions) {
+    head.append(element("th", {
+      scope: "col", title: `${i18n.t("profile.question_grid")}: ${question.index}`,
+    }, String(question.position)));
+  }
+  const body = element("tbody");
+  for (const participant of participants) {
+    body.append(element("tr", {},
+      element("th", { scope: "row" }, playerAnchor(participant, i18n, openPlayer)),
+      ...questions.map((question) =>
+        flatMarkCell(question.answers[participant.participant_id], i18n))));
+  }
+  section.append(
+    element("div", {
+      className: "table-scroll", tabindex: "0", role: "region",
+      "aria-label": i18n.t("profile.question_grid"),
+    }, element("table", { className: "player-game-grid" }, element("thead", {}, head), body)),
+    element("ul", { className: "answer-legend" },
+      ...(["correct", "incorrect", "neutralized"] as const).map((mark) => element("li", {},
+        element("span", { className: FLAT_MARK_CLASSES[mark]!, "aria-hidden": "true" }),
+        i18n.t(FLAT_MARK_KEYS[mark]!))),
+      element("li", {},
+        element("span", { className: "answer-mark answer-none", "aria-hidden": "true" }),
+        i18n.t("profile.no_answer"))));
+  return section;
+}
+
 export function renderPlayerGame(
   resource: PlayerGameResource,
   i18n: I18n,
@@ -466,6 +555,16 @@ export function renderPlayerGame(
     gamePackets(resource, i18n),
     participantRows(resource, i18n, handlers.openPlayer),
   );
+  // Flat games carry the ordered questions grid instead of SI theme pagination;
+  // terminal spectators simply have no marks, never fabricated opportunities.
+  if (resource.questions) {
+    return element(
+      "section",
+      { className: "route-content profile player-game", "data-ruleset": resource.ruleset?.key ?? "" },
+      header,
+      flatQuestionGrid(resource.questions, resource.participants, i18n, handlers.openPlayer),
+    );
+  }
   const themeView = element("section", { className: "profile-section player-game-themes" });
   const renderTheme = (index: number): void => {
     const theme = resource.themes[index];

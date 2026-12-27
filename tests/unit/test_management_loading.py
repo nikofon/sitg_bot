@@ -23,7 +23,7 @@ MODELS = (
     m.TournamentAuthorRecord, m.AuthorRecord, m.TournamentPacketAssignmentRecord,
     m.PacketVersionRecord, m.TournamentPacketEntitlementRecord,
     m.ThemeRevisionRecord, m.ThemeRevisionCoauthorRecord, m.QuestionRevisionRecord,
-    m.QuestionRevisionCoauthorRecord, m.PacketQuestionRecord,
+    m.QuestionRevisionCoauthorRecord, m.PacketQuestionRecord, m.FlatPacketQuestionRecord,
     m.TournamentSubscriptionCardRecord, m.TournamentSubscriptionRecord,
     m.ClassicStageRecord, m.ClassicRoundRecord, m.ClassicMatchRecord,
 )
@@ -69,6 +69,8 @@ class ManagementDatabase:
     def insert(self, model, **values):
         row = {c.name: None for c in model.__table__.columns}
         row.update({name: STAMP for name in ("created_at", "updated_at") if name in row})
+        if model is m.PacketVersionRecord:
+            row["content_schema"] = "si.packet.v1"
         row.update(values)
         with self.engine.begin() as connection:
             connection.execute(self.tables[model].insert(), row)
@@ -193,6 +195,19 @@ async def test_empty_management_lists(management_database, packets, players):
     assert view.packet_count == packets
     assert view.participant_count == players
     assert all(packet.player_access == () for packet in view.packets)
+
+
+async def test_management_packets_expose_content_schema(management_database):
+    database = management_database
+    fixture = seed(database, packets=2, players=1)
+    database.update(m.PacketVersionRecord, m.PacketVersionRecord.name == "Packet 001",
+                    content_schema="7o3x.packet.v1")
+    service = TournamentService(database)
+    view = await service.manager_management(fixture.tournament_id, fixture.manager_id,
+                                            include_player_access=False)
+    assert {packet.name: packet.content_schema for packet in view.packets} == {
+        "Packet 000": "si.packet.v1", "Packet 001": "7o3x.packet.v1",
+    }
 
 
 @pytest.mark.parametrize("type_key", ["ladder", "classic"])
