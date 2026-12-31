@@ -69,6 +69,8 @@ import { renderSubscriptions } from "./ui/subscriptions";
 import { renderAuthorProfile, renderAuthors } from "./ui/authors";
 import { renderPlayers } from "./ui/players";
 
+const SEVEN_O_THREE_X_SETTINGS = ["correct_target", "incorrect_target", "question_count"];
+
 export class MiniAppShell {
   private readonly i18n = new I18n("ru");
   private readonly filters = new FilterStore();
@@ -1449,11 +1451,24 @@ export class MiniAppShell {
           : item.name === "theme_count" && item.value === "max"
           ? this.i18n.t("setting.theme_count.max")
           : typeof item.value === "boolean" ? this.i18n.t(item.value ? "common.enabled" : "common.disabled") : JSON.stringify(item.value);
+      const settingSummary = (items: ManagerSettingDescriptor[], showHelp = false): HTMLElement[] => {
+        const standard = items.filter((item) => !SEVEN_O_THREE_X_SETTINGS.includes(item.name));
+        const flat = items.filter((item) => SEVEN_O_THREE_X_SETTINGS.includes(item.name));
+        const detail = (item: ManagerSettingDescriptor): HTMLElement =>
+          this.detail(this.descriptorLabel(item.name, "setting"), settingValue(item));
+        const rows = standard.map(detail);
+        if (flat.length) rows.push(element("section", { className: "descriptor-category-group" },
+          element("h3", { className: "descriptor-category" }, this.i18n.t("settings.category.7o3x")),
+          ...flat.flatMap((item) => showHelp ? [detail(item), element("p", { className: "field-help" },
+            this.descriptorDescription(item.description_key))] : [detail(item)]),
+        ));
+        return rows;
+      };
       const fixedSettings = fixed.length ? element("div", { className: "resource-card" },
         element("h3", {}, this.i18n.t("lobby.settings_fixed")),
-        ...fixed.map((item) => this.detail(this.descriptorLabel(item.name, "setting"), settingValue(item)))) : null;
+        ...settingSummary(fixed, true)) : null;
       const currentSettings = element("div", { className: "resource-card" },
-        ...descriptors.map((item) => this.detail(this.descriptorLabel(item.name, "setting"), settingValue(item))));
+        ...settingSummary(descriptors));
       const actions = element("div", { className: "settings-actions" });
       const action = (capability: string, command: string, key: MessageKey, body: Record<string, unknown> = {}, dangerous = false): void => {
         if (!can(capability)) return;
@@ -2788,6 +2803,9 @@ export class MiniAppShell {
       if (multiple) picker.append(element("option", { value: descriptor.name }, this.descriptorLabel(descriptor.name, prefix)));
       const fieldName = `${prefix}:${descriptor.name}`;
       const maximumThemes = prefix === "setting" && descriptor.name === "theme_count";
+      const allQuestions = prefix === "setting" && descriptor.name === "question_count";
+      const maximumSelected = (maximumThemes && descriptor.value === "max")
+        || (allQuestions && descriptor.value === null);
       let control: HTMLElement;
       if (descriptor.value_type === "boolean") {
         control = element("label", { className: "checkbox-label" }, element("input", {
@@ -2802,7 +2820,6 @@ export class MiniAppShell {
             ? this.i18n.t(`policy.packets_per_lobby.${option}` as MessageKey)
             : option)));
       } else {
-        const maximumSelected = maximumThemes && descriptor.value === "max";
         const serialized = descriptor.value_type === "array"
           ? JSON.stringify(descriptor.value)
           : descriptor.value == null ? "" : String(descriptor.value);
@@ -2814,8 +2831,8 @@ export class MiniAppShell {
           disabled: maximumSelected,
           ...(["minimum_players", "maximum_players"].includes(descriptor.name)
             ? { min: "1", max: "12", required: true } : {}),
-          ...(descriptor.name === "question_count"
-            ? { min: "1", placeholder: this.i18n.t("setting.question_count.all") } : {}),
+          ...(allQuestions || descriptor.name === "correct_target" || descriptor.name === "incorrect_target"
+            ? { min: "1", required: true } : {}),
         });
       }
       const panelChildren: Node[] = [
@@ -2823,9 +2840,9 @@ export class MiniAppShell {
         element("p", { className: "field-help" }, this.descriptorDescription(descriptor.description_key)),
         control,
       ];
-      if (maximumThemes) {
+      if (maximumThemes || allQuestions) {
         const maximumToggle = element("input", {
-          type: "checkbox", name: `${fieldName}:max`, checked: descriptor.value === "max",
+          type: "checkbox", name: `${fieldName}:max`, checked: maximumSelected,
         });
         maximumToggle.addEventListener("change", () => {
           if (control instanceof HTMLInputElement) control.disabled = maximumToggle.checked;
@@ -2834,7 +2851,7 @@ export class MiniAppShell {
           "label",
           { className: "checkbox-label" },
           maximumToggle,
-          this.i18n.t("setting.theme_count.use_max"),
+          this.i18n.t(allQuestions ? "setting.question_count.use_max" : "setting.theme_count.use_max"),
         ));
       }
       if (prefix === "setting" && MESSAGE_FLOW_SETTINGS.has(descriptor.name)
@@ -2877,7 +2894,7 @@ export class MiniAppShell {
     const remaining = (): ManagerSettingDescriptor[] =>
       descriptors.filter((item) => !used.has(item.name));
     const playerItems = pick(["minimum_players", "maximum_players"]);
-    const targetItems = pick(["correct_target", "incorrect_target"]);
+    const flatItems = pick(SEVEN_O_THREE_X_SETTINGS);
     const themeItems = pick(["theme_count"]);
     const questionValueItems = pick(["question_values", "minus_multiplier"]);
     const appearanceItems = pick([
@@ -2888,7 +2905,7 @@ export class MiniAppShell {
     for (const item of timingItems) used.add(item.name);
     const categories: Array<[MessageKey, ManagerSettingDescriptor[]]> = [
       ["settings.category.players", playerItems],
-      ["settings.category.targets", targetItems],
+      ["settings.category.7o3x", flatItems],
       ["settings.category.themes", themeItems],
       ["settings.category.question_values", questionValueItems],
       ["settings.category.question_appearance", appearanceItems],
@@ -2926,10 +2943,10 @@ export class MiniAppShell {
     for (const descriptor of descriptors) {
       const control = form.elements.namedItem(`${prefix}:${descriptor.name}`) as HTMLInputElement | HTMLSelectElement | null;
       if (!control) continue;
-      if (descriptor.name === "theme_count" && prefix === "setting") {
-        const maximum = form.elements.namedItem(`${prefix}:theme_count:max`) as HTMLInputElement | null;
+      if (prefix === "setting" && ["theme_count", "question_count"].includes(descriptor.name)) {
+        const maximum = form.elements.namedItem(`${prefix}:${descriptor.name}:max`) as HTMLInputElement | null;
         if (maximum?.checked) {
-          values[descriptor.name] = "max";
+          values[descriptor.name] = descriptor.name === "theme_count" ? "max" : null;
           continue;
         }
       }

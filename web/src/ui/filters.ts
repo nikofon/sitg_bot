@@ -47,6 +47,15 @@ const routeFilters: Partial<Record<RouteId, FilterDefinition[]>> = {
       ],
     },
     {
+      name: "ruleset",
+      label: "profile.ruleset",
+      options: [
+        { value: "", label: "common.all" },
+        { value: "si", label: "filters.ruleset.si" },
+        { value: "7o3x", label: "filters.ruleset.7o3x" },
+      ],
+    },
+    {
       name: "order",
       label: "filters.order",
       options: [

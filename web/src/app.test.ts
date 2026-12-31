@@ -748,7 +748,7 @@ describe("MiniAppShell", () => {
     });
   });
 
-  it("renders flat 7o3x lobby settings and saves the question count", async () => {
+  it.each([null, 18])("renders flat 7o3x lobby settings with question count %s", async (initialCount) => {
     const flatNames = [
       "correct_target", "incorrect_target", "ready_delay", "message_delay",
       "question_token_delay", "question_token_target_chars", "question_fully_read_indication",
@@ -763,7 +763,7 @@ describe("MiniAppShell", () => {
       question_token_delay: 0.6, question_token_target_chars: 18,
       question_fully_read_indication: true, buzz_timer_countdown_delay: 0, buzz_timeout: 10,
       answer_timeout: 15, between_questions_delay: 3, pausing_allowed: true,
-      minimum_players: 4, maximum_players: 4, question_count: null,
+      minimum_players: 4, maximum_players: 4, question_count: initialCount,
     };
     const { root, fetcher } = lobbyShell("settings", {
       settings: flatValues,
@@ -777,7 +777,7 @@ describe("MiniAppShell", () => {
     await vi.waitFor(() => expect(root.querySelector('input[name="setting:correct_target"]')).not.toBeNull());
     const headings = Array.from(root.querySelectorAll(".descriptor-category"), (node) => node.textContent);
     expect(headings).toEqual([
-      "Number of players", "Win/loss answer targets", "Question appearance", "Message timings", "Other settings",
+      "Number of players", "7o3x rules", "Question appearance", "Message timings", "Other settings",
     ]);
     expect(headings).not.toContain("Theme count");
     expect(headings).not.toContain("Question values");
@@ -790,13 +790,20 @@ describe("MiniAppShell", () => {
     expect(root.textContent).toContain("Correct answers to win");
     expect(root.textContent).toContain("Incorrect answers to lose");
     const count = root.querySelector<HTMLInputElement>('input[name="setting:question_count"]')!;
-    expect(count.placeholder).toBe("All fresh questions");
-    count.value = "18";
-    root.querySelector("form.settings-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    const all = root.querySelector<HTMLInputElement>('input[name="setting:question_count:max"]')!;
+    expect(count.closest(".descriptor-category-group")).toBe(correct.closest(".descriptor-category-group"));
+    expect(count.closest(".descriptor-category-group")?.textContent).not.toContain("Pausing allowed");
+    expect(all.parentElement?.textContent).toContain("Use all fresh questions from the selected packets");
+    expect(all.checked).toBe(initialCount === null);
+    expect(count.disabled).toBe(all.checked);
+    all.click();
+    expect(count.disabled).toBe(initialCount !== null);
+    if (initialCount === null) count.value = "18";
+    count.form!.requestSubmit();
     await vi.waitFor(() => {
       const call = fetcher.mock.calls.find(([url]) => String(url).endsWith("/settings"));
       expect(JSON.parse(String(call?.[1]?.body))).toEqual({
-        expected_version: 7, changes: { question_count: 18 },
+        expected_version: 7, changes: { question_count: initialCount === null ? 18 : null },
       });
     });
     // No SI-only controls leak into the flat form.
@@ -1293,6 +1300,7 @@ describe("MiniAppShell", () => {
     shell.start();
 
     await vi.waitFor(() => expect(root.querySelector("h2")?.textContent).toBe("Autumn Open"));
+    expect(root.querySelector<HTMLSelectElement>("#filter-ruleset")?.value).toBe("");
     expect(Array.from(root.querySelectorAll(".tournament-actions button"), (item) => item.textContent)).toEqual([
       "Info",
       "Register",
@@ -1301,6 +1309,38 @@ describe("MiniAppShell", () => {
     await vi.waitFor(() => expect(root.querySelector(".tournament-profile .tournament-name")?.textContent).toBe("Autumn Open"));
     expect(window.location.pathname).toBe("/tournaments/00000000-0000-0000-0000-000000000001");
     expect(fetcher.mock.calls[2]?.[0]).toContain("/api/miniapp/routes/resolve");
+  });
+
+  it("changes the tournament ruleset filter and resets pagination", async () => {
+    window.history.replaceState({}, "", "/tournaments?role=manager&relationship=managed&ruleset=si&cursor=next");
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(response({ csrf_token: "csrf-test-token", expires_at: "2099-01-01T00:00:00Z", locale: "ru" }))
+      .mockImplementation(async () => response({
+        locale: "ru", authorization: { allowed: true },
+        resource: { kind: "tournaments", state: "empty", role: "manager", total: 0, items: [] },
+      }));
+    const root = document.createElement("div");
+    document.body.append(root);
+    shell = new MiniAppShell(root, new ApiClient("signed-init-data", fetcher), new Router(), new FakePlatform(), false);
+    shell.start();
+
+    const filter = () => root.querySelector<HTMLSelectElement>("#filter-ruleset")!;
+    const resolvedPath = () => new URL(String(fetcher.mock.calls.at(-1)?.[0]), window.location.origin)
+      .searchParams.get("path");
+    await vi.waitFor(() => expect(root.querySelector(".status-empty")).not.toBeNull());
+    expect(filter().value).toBe("si");
+    expect(Array.from(filter().options, (option) => [option.value, option.text])).toEqual([
+      ["", "Все"], ["si", "Своя игра (SI)"], ["7o3x", "7o3x"],
+    ]);
+    filter().value = "7o3x";
+    filter().dispatchEvent(new Event("change"));
+    await vi.waitFor(() => {
+      expect(resolvedPath()).toBe("/tournaments?role=manager&relationship=managed&ruleset=7o3x");
+      expect(root.querySelector(".status-empty")).not.toBeNull();
+    });
+    filter().value = "";
+    filter().dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(resolvedPath()).toBe("/tournaments?role=manager&relationship=managed"));
   });
 
   it("selects a managed tournament with the authoritative navigation version", async () => {

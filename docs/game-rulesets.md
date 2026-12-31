@@ -167,7 +167,7 @@ correct/neutralize practice history without changing official results. Migration
 `answer_attempts.competitive` (historical default true). Reads never activate continuation or
 reopen finished historical games.
 
-Every selected question uses ordinary reveal and close deadlines, even when nobody can buzz.
+The host closes the question immediately after a correct answer or when an attempt leaves nobody able to answer.
 There are no theme/value announcements or synthetic SI points. After countdown, `message_delay`
 precedes the first question; each question then emits its ordered number header and waits
 another `message_delay` before revealing the text. A zero delay puts the header and first reveal

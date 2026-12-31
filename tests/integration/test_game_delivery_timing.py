@@ -27,7 +27,9 @@ async def reading_game(
     database, monkeypatch, *, instantaneous=False, token_delay=0.6, target_chars=5, flat=False,
 ):
     if flat:
-        fixture, games, game_id = await flat_assigned_game(database, player_count=2)
+        fixture, games, game_id = await flat_assigned_game(
+            database, player_count=2, incorrect_target=3,
+        )
         opening_settings = {"message_delay": 1, "between_questions_delay": 3}
     else:
         fixture, game_id = await assigned_game(database, 2)
@@ -271,12 +273,13 @@ async def test_delayed_reveal_preserves_full_buzz_and_answer_windows(
 
 
 @pytest.mark.parametrize("second_delivery_fails", [False, True])
+@pytest.mark.parametrize("flat", [False, True], ids=["SI", "7o3x"])
 async def test_two_wrong_answers_leave_full_appeal_window_after_delivery(
-    database_url, monkeypatch, second_delivery_fails,
+    database_url, monkeypatch, second_delivery_fails, flat,
 ):
     database = Database(database_url)
     try:
-        state = await reading_game(database, monkeypatch)
+        state = await reading_game(database, monkeypatch, flat=flat)
         game_id, clock, service = state.game_id, state.clock, state.service
         first, second = state.fixture.inputs
         initial = await service.view(first.telegram_user_id, game_id)
@@ -310,7 +313,8 @@ async def test_two_wrong_answers_leave_full_appeal_window_after_delivery(
         assert not waiting.accepted
         assert waiting.snapshot.progression_deadline > clock.current  # Durable worker will recheck.
         await state.deliver(completed, 0)
-        assert "answer 10" in state.bot.send_message.await_args.args[1]
+        expected_answer = "Delivery answer 0" if flat else "answer 10"
+        assert expected_answer in state.bot.send_message.await_args.args[1]
         clock.advance(1)
         if second_delivery_fails:
             async with database.transaction() as session:

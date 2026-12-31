@@ -438,10 +438,12 @@ async def test_bananza_uses_all_actual_players_not_only_connected_players(execut
         await games.buzz(game_id, third)
         transition = await games.answer(game_id, third, "wrong")
         assert transition.snapshot.bananza
-    assert transition.snapshot.phase == "question"
-    assert not transition.snapshot.question.eligible_player_ids  # All already attempted.
-    closed = await games.progress_due(game_id, now=transition.snapshot.buzz_deadline)
-    next_question = await games.progress_due(game_id, now=closed.snapshot.progression_deadline)
+    assert transition.snapshot.phase == "intermission"
+    assert transition.snapshot.buzz_deadline is None
+    assert [event["kind"] for event in transition.events][-2:] == [
+        "question_completed", "scoreboard",
+    ]
+    next_question = await games.progress_due(game_id, now=transition.snapshot.progression_deadline)
     assert next_question.snapshot.status == "active"
     assert next_question.snapshot.question.sequence == 2
     active = {first, second} if all_terminal else {first, second, third}
@@ -480,7 +482,7 @@ async def test_appeal_can_activate_bananza_at_question_and_packet_boundaries(
     await games.buzz(game_id, third)
     snapshot = (await games.answer(game_id, third, "wrong")).snapshot
     assert not snapshot.bananza
-    await games.progress_due(game_id, now=snapshot.buzz_deadline)
+    assert snapshot.phase == "intermission"
     snapshot = (await games.submit_appeal(game_id, third, {first, second, third})).snapshot
     for voter in (first, second):
         transition = await games.vote_appeal(game_id, snapshot.appeal.id, voter, approve=True)

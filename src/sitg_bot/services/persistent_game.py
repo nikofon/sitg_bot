@@ -2951,14 +2951,6 @@ class PersistentGameService:
         state.eligible = False
         game.accepted_buzzer_id = None
         game.answer_deadline = None
-        remaining = await session.scalar(
-            select(func.count())
-            .select_from(PlayerQuestionStateRecord)
-            .where(
-                PlayerQuestionStateRecord.round_id == round_record.id,
-                PlayerQuestionStateRecord.eligible.is_(True),
-            )
-        )
         events = [
             await self._event(
                 session,
@@ -2987,7 +2979,24 @@ class PersistentGameService:
                     {"participant_id": str(participant.id), **self._counter_payload(participant)},
                 ))
                 events.extend(await self._activate_bananza(session, game))
-        if correct or (remaining == 0 and not flat):
+        remaining = False
+        if not correct:
+            candidates = select(PlayerQuestionStateRecord.participant_id).where(
+                PlayerQuestionStateRecord.round_id == round_record.id,
+            )
+            if flat:
+                # Check after Bananza can reopen eligibility. A player who left
+                # this round can still reconnect and use their unspent attempt.
+                candidates = candidates.join(
+                    GameParticipantRecord,
+                    GameParticipantRecord.id == PlayerQuestionStateRecord.participant_id,
+                ).where(PlayerQuestionStateRecord.attempted.is_(False))
+                if not game.bananza:
+                    candidates = candidates.where(GameParticipantRecord.outcome.is_(None))
+            else:
+                candidates = candidates.where(PlayerQuestionStateRecord.eligible.is_(True))
+            remaining = await session.scalar(candidates.limit(1)) is not None
+        if not remaining:
             events.extend(await self._close_round(session, game, "answered"))
         else:
             settings = self._settings(game)

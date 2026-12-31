@@ -625,6 +625,7 @@ async def test_tournament_route_resolves_role_filters_and_pagination() -> None:
         (
             "/api/miniapp/routes/resolve?path="
             "/tournaments?role=manager%26relationship=managed%26search=cup%26order=name_asc"
+            "%26ruleset=7o3x"
         ),
         headers={
             "Origin": "https://mini.example.test",
@@ -647,6 +648,7 @@ async def test_tournament_route_resolves_role_filters_and_pagination() -> None:
     assert operation.relationship == "managed"
     assert operation.search == "cup"
     assert operation.order == "name_asc"
+    assert operation.ruleset_key == "7o3x"
 
 
 async def test_player_profile_route_resolves_ruleset_selection() -> None:
