@@ -73,6 +73,7 @@ FLAT_FLOW_DELAYS = {
     },
     "question_completed": {
         "question_started": "between_questions_delay",
+        "bananza_activated": "between_questions_delay",
         "game_completed": "between_questions_delay",
     },
 }

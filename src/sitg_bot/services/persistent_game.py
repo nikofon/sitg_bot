@@ -2484,6 +2484,10 @@ class PersistentGameService:
         activation = await self._activate_bananza(session, game)
         now = datetime.now(UTC)
         settings = self._settings(game)
+        if activation and settings.message_delay > 0:
+            game.progression_stage = "question_start"
+            game.progression_deadline = now + settings.message_delta
+            return activation
         next_round.status = "active"
         next_round.started_at = now
         game.phase = "question"
@@ -2801,7 +2805,7 @@ class PersistentGameService:
     async def _activate_bananza(
         self, session: AsyncSession, game: GameRecord,
     ) -> list[dict[str, Any]]:
-        """Latch continuation once, under the game lock; never reopen finished games."""
+        """Latch continuation at the boundary between two rounds."""
         if not self._is_flat(game) or game.bananza or game.status != "active":
             return []
         players = list(await session.scalars(select(GameParticipantRecord).where(
@@ -2811,17 +2815,9 @@ class PersistentGameService:
         if not players or any(p.outcome not in {"won", "lost"} for p in players):
             return []
         game.bananza = True
-        if game.phase == "question":
-            by_id = {p.id: p for p in players}
-            states = await session.scalars(select(PlayerQuestionStateRecord).where(
-                PlayerQuestionStateRecord.round_id == game.current_round_id,
-            ))
-            for state in states:
-                player = by_id.get(state.participant_id)
-                state.eligible = bool(
-                    player and player.active and player.joined and not state.attempted
-                )
-        return [await self._event(session, game.id, "bananza_activated", {})]
+        return [await self._event(
+            session, game.id, "bananza_activated", {"round_id": game.current_round_id},
+        )]
 
     async def _recalculate_counts(self, session: AsyncSession, game: GameRecord) -> None:
         """Replay effective judgments, not gameplay: first chronological crossing wins.
@@ -2978,15 +2974,13 @@ class PersistentGameService:
                     session, game.id, "answer_counts_updated",
                     {"participant_id": str(participant.id), **self._counter_payload(participant)},
                 ))
-                events.extend(await self._activate_bananza(session, game))
         remaining = False
         if not correct:
             candidates = select(PlayerQuestionStateRecord.participant_id).where(
                 PlayerQuestionStateRecord.round_id == round_record.id,
             )
             if flat:
-                # Check after Bananza can reopen eligibility. A player who left
-                # this round can still reconnect and use their unspent attempt.
+                # A player who left this round can still reconnect and use their unspent attempt.
                 candidates = candidates.join(
                     GameParticipantRecord,
                     GameParticipantRecord.id == PlayerQuestionStateRecord.participant_id,
@@ -3280,7 +3274,7 @@ class PersistentGameService:
             "appeal_score_corrected",
             {"appeal_id": str(appeal.id), "corrections": corrections},
         )
-        return [correction, *await self._activate_bananza(session, game)]
+        return [correction]
 
     @staticmethod
     def _resume_game_after_appeal(game: GameRecord, appeal: AppealRecord) -> None:

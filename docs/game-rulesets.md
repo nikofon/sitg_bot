@@ -149,13 +149,11 @@ and execution tests additionally cover explicit same-version registry injection.
   participants: only future buzz eligibility changes, not audience presence, appeal rights,
   electorate membership, results or rating participation. Reconnection does not clear outcomes.
 
-When every actual game player (including disconnected competitors, excluding observers/Chairs)
-has a competitive won/lost outcome, **Bananza** activates automatically. It is a persisted,
-one-way continuation phase, not another tournament setting. All active, joined players regain
-buzz eligibility, subject to the normal once-per-question, reveal, pause and accepted-buzz
-rules. Remaining assigned questions continue with ordinary deadlines. A localized
-notice explains that everyone can keep
-playing without affecting the final results.
+If every competitor has won or lost when the appeal window closes and questions remain,
+**Bananza** activates automatically. The notice goes out when the next question number
+would normally be announced, then the game waits `message_delay` before announcing that
+number. Disconnected competitors count toward activation. All active, joined players
+regain their normal buzz eligibility for the remaining questions.
 
 Bananza attempts retain judgments, content history and exposure, but persist
 `competitive=false` and zero official ledger deltas. Official counters, winner order, results

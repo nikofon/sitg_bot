@@ -16,7 +16,7 @@ from sitg_bot.storage.models import (
 
 TIMED_DELIVERY_EVENTS = frozenset({
     "question_started", "question_cost_announced", "question_token_revealed", "player_buzzed",
-    "answer_judged", "question_completed",
+    "answer_judged", "question_completed", "bananza_activated",
 })
 QUESTION_REVEAL_STAGES = frozenset({"question_reveal_start", "question_reveal"})
 
@@ -32,12 +32,20 @@ async def sync_delivery_deadline(session, game) -> bool:
         game.phase == "intermission"
         and game.progression_stage in {"next_question", "theme_complete"}
     )
-    if game.status != "active" or game.paused or (game.phase != "question" and not appeal_window):
+    bananza_notice = (
+        game.bananza and game.phase == "intermission" and game.progression_stage == "question_start"
+    )
+    if game.status != "active" or game.paused or not (
+        game.phase == "question" or appeal_window or bananza_notice
+    ):
         return False
     answering = game.accepted_buzzer_id is not None
     if appeal_window:
         deadline_name = "progression_deadline"
         source_kinds = ("question_completed",)
+    elif bananza_notice:
+        deadline_name = "progression_deadline"
+        source_kinds = ("bananza_activated",)
     elif answering:
         deadline_name = "answer_deadline"
         source_kinds = ("player_buzzed",)
@@ -119,7 +127,7 @@ async def sync_delivery_deadline(session, game) -> bool:
             delay += settings.buzz_timer_countdown_delta
     elif game.progression_stage == "buzz_timer_start":
         delay = settings.buzz_timer_countdown_delta
-    elif source.kind == "question_started":
+    elif source.kind in {"question_started", "bananza_activated"}:
         delay = settings.message_delta
     elif source.kind == "question_cost_announced":
         delay = settings.question_cost_announcement_delta

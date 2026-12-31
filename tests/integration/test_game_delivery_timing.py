@@ -25,10 +25,11 @@ pytestmark = pytest.mark.integration
 
 async def reading_game(
     database, monkeypatch, *, instantaneous=False, token_delay=0.6, target_chars=5, flat=False,
+    incorrect_target=3,
 ):
     if flat:
         fixture, games, game_id = await flat_assigned_game(
-            database, player_count=2, incorrect_target=3,
+            database, player_count=2, incorrect_target=incorrect_target,
         )
         opening_settings = {"message_delay": 1, "between_questions_delay": 3}
     else:
@@ -341,6 +342,58 @@ async def test_two_wrong_answers_leave_full_appeal_window_after_delivery(
         assert (await act(
             service, first, game_id, "appeal", round_id=round_id, target_id=target["id"],
         ))["accepted"]
+    finally:
+        await database.close()
+
+
+async def test_bananza_notice_waits_for_answer_and_delays_next_question(
+    database_url, monkeypatch,
+):
+    database = Database(database_url)
+    try:
+        state = await reading_game(
+            database, monkeypatch, flat=True, instantaneous=True, incorrect_target=1,
+        )
+        games, game_id, clock = state.games, state.game_id, state.clock
+        await state.deliver(state.first, 1)
+        clock.advance(0.4)
+        assert (await games.progress_due(game_id)).accepted
+        for index, player in enumerate(state.fixture.inputs):
+            assert (await games.buzz(game_id, player.telegram_user_id)).accepted
+            await state.deliver(await state.latest("player_buzzed"), index)
+            answered = await games.answer(game_id, player.telegram_user_id, "wrong")
+            assert answered.accepted and not answered.snapshot.bananza
+        completed = await state.latest("question_completed")
+        clock.advance(5)
+        assert not (await games.progress_due(game_id)).accepted
+        for index in range(2):
+            await state.deliver(completed, index)
+            assert "Delivery answer 0" in state.bot.send_message.await_args.args[1]
+        clock.advance(2.99)
+        assert not (await games.progress_due(game_id)).accepted
+        clock.advance(0.01)
+        activation = await games.progress_due(game_id)
+        assert [event["kind"] for event in activation.events] == ["bananza_activated"]
+        assert activation.snapshot.question.sequence == 1
+        notice = activation.events[0]["sequence"]
+
+        clock.advance(2)
+        games = PersistentGameService(database)
+        assert not (await games.progress_due(game_id)).accepted
+        await state.deliver(notice, 0)
+        clock.advance(0.5)
+        await state.deliver(notice, 1)
+        view = await state.service.view(state.fixture.inputs[1].telegram_user_id, game_id)
+        assert state.bot.send_message.await_args.args[1] == LocalizationService().text(
+            "flow.bananza_activated", view["locale"],
+        )
+        clock.advance(0.99)
+        assert not (await games.progress_due(game_id)).accepted
+        clock.advance(0.01)
+        header = await games.progress_due(game_id)
+        assert [event["kind"] for event in header.events] == ["question_started"]
+        assert header.snapshot.question.sequence == 2
+        await state.deliver(header.events[0]["sequence"], 1)
     finally:
         await database.close()
 

@@ -871,7 +871,7 @@ export const ru: Record<MessageKey, string> = {
   "ruleset.7o3x.correct_target.description": "Сколько правильных ответов нужно дать игроку для победы.",
   "ruleset.7o3x.incorrect_target.description": "Игрок проигрывает, когда набирает столько неверных ответов. Если время на ответ истекло, это тоже считается неверным ответом.",
   "ruleset.7o3x.ready_delay.description": "Сколько секунд есть у игроков перед началом игры.",
-  "ruleset.7o3x.message_delay.description": "Пауза в секундах перед первым вопросом, после объявления номера вопроса, после решений по апелляциям и перед итогами.",
+  "ruleset.7o3x.message_delay.description": "Пауза в секундах перед первым вопросом, после объявления номера вопроса, после объявления Бананзы, после решений по апелляциям и перед итогами.",
   "ruleset.7o3x.question_token_delay.description": "Задержка между порциями открываемого текста вопроса.",
   "ruleset.7o3x.question_token_target_chars.description": "Целевое число символов в каждой открываемой порции текста.",
   "ruleset.7o3x.question_fully_read_indication.description": "Добавлять ✅, когда вопрос показан полностью. Индикатор не является частью текста вопроса.",

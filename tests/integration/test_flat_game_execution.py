@@ -191,33 +191,30 @@ async def test_bananza_continuation_recovery_official_results_and_separate_ratin
     snapshot = (await games.buzz(game_id, third)).snapshot
     snapshot = (await games.progress_due(game_id, now=snapshot.answer_deadline)).snapshot
     assert snapshot.participants[2].score == {"correct": 0, "incorrect": 1}
-    assert snapshot.phase == "question" and snapshot.bananza
-    assert set(snapshot.question.eligible_player_ids) == {first}
-    assert snapshot.buzz_deadline is not None
+    assert snapshot.phase == "intermission" and not snapshot.bananza
+    assert snapshot.buzz_deadline is None
     games = PersistentGameService(database, rulesets=RULESETS, content_adapters=ADAPTERS)
     recovered = await games.recover(game_id)
     assert recovered.participants[0].winning_order == winning_order
-    assert recovered.bananza
-    assert set(recovered.question.eligible_player_ids) == {first}
-    # The newly terminal competitors already attempted this question; Bananza
-    # restores normal play, not a second attempt on the same question.
-    with pytest.raises(ValueError, match="eligible"):
-        await games.buzz(game_id, second)
+    assert not recovered.bananza
+    assert not (await games.progress_due(
+        game_id, now=recovered.progression_deadline - timedelta(microseconds=1),
+    )).accepted
+    started = await games.progress_due(game_id, now=recovered.progression_deadline)
+    assert started.snapshot.bananza
+    assert started.snapshot.question.sequence == 4
+    assert set(started.snapshot.question.eligible_player_ids) == {first, second, third}
     await games.abandon_player(game_id, first)
     reconnected = (await games.join(game_id, first)).snapshot
     assert reconnected.participants[0].outcome == "won"
     assert first in reconnected.question.eligible_player_ids
     await games.buzz(game_id, first)
-    practice = await games.answer(game_id, first, "Answer 2")
-    # This question changed competitive counters before activation, so its close
-    # still gets exactly one summary even though the closing answer is practice.
-    assert [e["kind"] for e in practice.events] == [
-        "answer_judged", "question_completed", "scoreboard",
-    ]
+    practice = await games.answer(game_id, first, "Answer 3")
+    assert [e["kind"] for e in practice.events] == ["answer_judged", "question_completed"]
     assert practice.events[0]["payload"]["competitive"] is False
     assert practice.snapshot.participants[0].score == {"correct": 2, "incorrect": 0}
     assert practice.snapshot.question.attempts[-1].competitive is False
-    seen = {3}
+    seen = {3, 4}
     for _ in range(20):
         snapshot = await games.recover(game_id)
         if snapshot.status == "finalized":
@@ -355,13 +352,12 @@ async def test_bananza_appeals_never_promote_practice_and_do_not_unlatch(executi
         await games.advance(game_id)
         await games.buzz(game_id, player)
         transition = await games.answer(game_id, player, f"Answer {number}")
-        assert transition.snapshot.bananza is (number == 2)
+        assert not transition.snapshot.bananza
     assert [e["kind"] for e in transition.events] == [
-        "answer_judged", "answer_counts_updated", "bananza_activated",
-        "question_completed", "scoreboard",
+        "answer_judged", "answer_counts_updated", "question_completed", "scoreboard",
     ]
     official_order = [p.winning_order for p in transition.snapshot.participants]
-    await games.advance(game_id)
+    assert (await games.advance(game_id)).snapshot.bananza
     await games.buzz(game_id, first)
     await games.answer(game_id, first, "wrong practice")
     await games.buzz(game_id, second)
@@ -431,13 +427,13 @@ async def test_bananza_uses_all_actual_players_not_only_connected_players(execut
     for player in (first, second):
         await games.buzz(game_id, player)
         transition = await games.answer(game_id, player, "wrong")
-    assert transition.snapshot.bananza is all_terminal
+    assert not transition.snapshot.bananza
     if not all_terminal:
         restored = (await games.join(game_id, third)).snapshot
         assert third in restored.question.eligible_player_ids
         await games.buzz(game_id, third)
         transition = await games.answer(game_id, third, "wrong")
-        assert transition.snapshot.bananza
+        assert not transition.snapshot.bananza
     assert transition.snapshot.phase == "intermission"
     assert transition.snapshot.buzz_deadline is None
     assert [event["kind"] for event in transition.events][-2:] == [
@@ -445,13 +441,14 @@ async def test_bananza_uses_all_actual_players_not_only_connected_players(execut
     ]
     next_question = await games.progress_due(game_id, now=transition.snapshot.progression_deadline)
     assert next_question.snapshot.status == "active"
+    assert next_question.snapshot.bananza
     assert next_question.snapshot.question.sequence == 2
     active = {first, second} if all_terminal else {first, second, third}
     assert set(next_question.snapshot.question.eligible_player_ids) == active
 
 
 @pytest.mark.parametrize("last_question", [False, True])
-async def test_appeal_can_activate_bananza_at_question_and_packet_boundaries(
+async def test_appeal_can_qualify_players_for_bananza_when_questions_remain(
     execution, last_question,
 ):
     database, fixture, stored, games, _ = execution
@@ -486,16 +483,56 @@ async def test_appeal_can_activate_bananza_at_question_and_packet_boundaries(
     snapshot = (await games.submit_appeal(game_id, third, {first, second, third})).snapshot
     for voter in (first, second):
         transition = await games.vote_appeal(game_id, snapshot.appeal.id, voter, approve=True)
-    assert transition.snapshot.bananza
-    assert [e["kind"] for e in transition.events][-2:] == [
-        "appeal_score_corrected", "bananza_activated",
-    ]
+    assert not transition.snapshot.bananza
+    assert transition.events[-1]["kind"] == "appeal_score_corrected"
     snapshot = (await games.advance(game_id)).snapshot
     if last_question:
-        assert snapshot.status == "finalized"  # Never manufacture another question.
+        assert snapshot.status == "finalized" and not snapshot.bananza
     else:
-        assert snapshot.status == "active"
+        assert snapshot.status == "active" and snapshot.bananza
         assert set(snapshot.question.eligible_player_ids) == {first, second, third}
+
+
+async def test_appeal_overturns_decisive_win_before_bananza(execution):
+    database, fixture, stored, games, _ = execution
+    async with database.transaction() as session:
+        policy = await session.scalar(select(TournamentPolicyVersionRecord).where(
+            TournamentPolicyVersionRecord.tournament_id == fixture.tournament_id,
+        ))
+        policy.default_parameters = {**policy.default_parameters, "incorrect_target": 2}
+    players = fixture.inputs[:2]
+    first, second = [player.telegram_user_id for player in players]
+    snapshot = await games.create_game(stored.version_id, list(players),
+                                       tournament_id=fixture.tournament_id)
+    game_id = snapshot.id
+    for player in (first, second):
+        await games.join(game_id, player)
+    await games.advance(game_id)
+    await games.advance(game_id)
+    await games.buzz(game_id, first)
+    await games.answer(game_id, first, "wrong")
+    await games.buzz(game_id, second)
+    await games.answer(game_id, second, "Answer 0")
+    await games.advance(game_id)
+    await games.buzz(game_id, first)
+    await games.answer(game_id, first, "wrong")
+    await games.buzz(game_id, second)
+    snapshot = (await games.answer(game_id, second, "Answer 1")).snapshot
+    assert [player.outcome for player in snapshot.participants] == ["lost", "won"]
+    assert not snapshot.bananza
+    appeal = (await games.submit_appeal(
+        game_id, first, {first, second}, target_attempt_id=snapshot.question.attempts[-1].id,
+    )).snapshot.appeal
+    assert not (await games.progress_due(game_id, now=snapshot.progression_deadline)).accepted
+    for voter in (first, second):
+        transition = await games.vote_appeal(game_id, appeal.id, voter, approve=True)
+    second_result = transition.snapshot.participants[1]
+    assert second_result.outcome is None and second_result.winning_order is None
+    assert second_result.score == {"correct": 1, "incorrect": 1}
+    started = await games.progress_due(game_id, now=transition.snapshot.progression_deadline)
+    assert not started.snapshot.bananza
+    assert started.snapshot.question.sequence == 3
+    assert started.snapshot.question.eligible_player_ids == (second,)
 
 
 async def test_solo_bananza_and_old_completed_game_do_not_reopen_on_read(execution, monkeypatch):
@@ -508,6 +545,8 @@ async def test_solo_bananza_and_old_completed_game_do_not_reopen_on_read(executi
     await games.advance(game_id)
     await games.advance(game_id)
     await games.buzz(game_id, first)
+    answered = await games.answer(game_id, first, "wrong")
+    assert not answered.snapshot.bananza
     original = games._event
 
     async def fail_activation(session, game_id, kind, payload):
@@ -517,13 +556,13 @@ async def test_solo_bananza_and_old_completed_game_do_not_reopen_on_read(executi
 
     monkeypatch.setattr(games, "_event", fail_activation)
     with pytest.raises(RuntimeError, match="activation rollback"):
-        await games.answer(game_id, first, "wrong")
+        await games.advance(game_id)
     recovered = await games.recover(game_id)
     assert not recovered.bananza
-    assert recovered.participants[0].incorrect_count == 0
-    assert not recovered.question.attempts
+    assert recovered.participants[0].incorrect_count == 1
+    assert recovered.question.sequence == 1
     monkeypatch.setattr(games, "_event", original)
-    transition = await games.answer(game_id, first, "wrong")
+    transition = await games.advance(game_id)
     assert transition.snapshot.bananza
     async with database.sessions() as session:
         assert await session.scalar(select(func.count()).select_from(GameEventRecord).where(

@@ -869,7 +869,7 @@ export const en = {
   "ruleset.7o3x.correct_target.description": "How many correct answers a player needs to win.",
   "ruleset.7o3x.incorrect_target.description": "How many wrong answers or answer timeouts cause a player to lose.",
   "ruleset.7o3x.ready_delay.description": "How many seconds players have before the game starts.",
-  "ruleset.7o3x.message_delay.description": "Pause in seconds before the first question, after each question number, after appeal decisions, and before final results.",
+  "ruleset.7o3x.message_delay.description": "Pause in seconds before the first question, after each question number, after the Bananza announcement, after appeal decisions, and before final results.",
   "ruleset.7o3x.question_token_delay.description": "Delay between portions of revealed question text.",
   "ruleset.7o3x.question_token_target_chars.description": "Target number of characters in each revealed text portion.",
   "ruleset.7o3x.question_fully_read_indication.description": "Append ✅ when the full question is visible. The indicator is not part of the question text.",

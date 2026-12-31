@@ -1115,10 +1115,8 @@ async def test_bananza_native_actions_projection_and_durable_event(database_url)
                 service, player, game_id, "answer", round_id=round_id, text="wrong",
             ))["accepted"]
         view = await service.view(first.telegram_user_id, game_id)
-        assert view["bananza"]
-        assert (await act(service, first, game_id, "buzz", round_id=round_id)) == {
-            "accepted": False, "reason": "already_attempted",
-        }
+        assert not view["bananza"]
+        assert "buzz" not in view["actions"]
         view = await flat_progress_until(
             database, games, game_id, first,
             lambda v: v["question"]["sequence"] == 2 and "buzz" in v["actions"],
@@ -1126,6 +1124,10 @@ async def test_bananza_native_actions_projection_and_durable_event(database_url)
         frames = (await service.delivery(first.telegram_user_id, game_id))["events"]
         activation = [e for e in frames if e["kind"] == "bananza_activated"]
         assert len(activation) == 1
+        activation_index = frames.index(activation[0])
+        assert [e["kind"] for e in frames[activation_index - 2:activation_index + 2]] == [
+            "question_completed", "scoreboard", "bananza_activated", "question_started",
+        ]
         await service.record_delivery(first.telegram_user_id, game_id,
                                       sequence=view["last_sequence"])
         # Restarted projection and stale deadline retry retain the phase and cursor.
